@@ -16,8 +16,8 @@
 #property version     "1.00"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
-#property indicator_buffers 20
-#property indicator_plots   20
+#property indicator_buffers 22
+#property indicator_plots   22
 
 // SMC engine (0-2)
 #property indicator_label1  "ICT Model Buy"
@@ -89,7 +89,10 @@
 #property indicator_label20 "BANKS vote"
 #property indicator_type20  DRAW_NONE
 
-
+#property indicator_label21 "NEWS vote"
+#property indicator_type21 DRAW_NONE
+#property indicator_label22 "RISK"
+#property indicator_type22 DRAW_NONE
 
 #include <Canvas\Canvas.mqh>
 
@@ -99,6 +102,12 @@
 #define WH_BUF0  7
 #define HUB_BUF  18
 #define BK_BUF0  19
+#define HAS_NW
+#define NW_BUF0 20
+#define HAS_NW_BLACKOUT
+#define HAS_RK
+#define RK_BUF0 21
+#define HAS_RK_STATUS
 #define HAS_AI2
 
 input group "=== SUITE (overall signal) ==="
@@ -6543,6 +6552,1509 @@ int BK_OnCalculate(const int rates_total,
    }
    BK_DrawButtons();
    BK_DrawPanel(close[rates_total - 1]);
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+
+
+
+//==================================================================
+// ENGINE NW  (generated from Indicators/News_Calendar.mq5)
+//==================================================================
+
+//+------------------------------------------------------------------+
+//|                                                News_Calendar.mq5 |
+//|   "NEWS" - MQL5 built-in Economic Calendar for this symbol       |
+//|                                                                  |
+//|   UPCOMING    : next events of the symbol's currencies (panel)   |
+//|   EVENT LINES : vertical line at each recent / upcoming event,   |
+//|                 colour by importance, labelled with the name     |
+//|   BLACKOUT    : +/- N minutes around high-impact events          |
+//|   SURPRISE    : released events, actual vs forecast, impact sign |
+//|   Panel + one NEWS vote (+1 / -1 / 0).                           |
+//|   Calendar times are trade-server time. The calendar does not    |
+//|   work in the strategy tester.                                   |
+//+------------------------------------------------------------------+
+
+//==================================================================
+// INPUTS
+//==================================================================
+enum NW_ENUM_NWIMP
+{
+   NW_NWI_MODERATE = 1,   // Moderate + high importance
+   NW_NWI_HIGH     = 2    // High importance only
+};
+
+input group "[NW] === Calendar ==="
+input string     NW_InpCurrencies    = "";        // Currencies, comma separated (empty = auto from symbol)
+input NW_ENUM_NWIMP NW_InpMinImportance = NW_NWI_HIGH;  // Minimum importance shown
+input int        NW_InpHoursAhead    = 24;        // Hours ahead (upcoming events)
+input int        NW_InpHoursBack     = 6;         // Hours back (released events in the panel)
+input int        NW_InpBlackoutPre   = 30;        // Blackout starts N minutes BEFORE a high-impact event
+input int        NW_InpBlackoutMin   = 15;        // Blackout lasts N minutes AFTER a high-impact event
+input int        NW_InpBlackoutCB    = 90;        // ... after FOMC / rate decisions (minutes)
+input int        NW_InpDays          = 3;         // Days of past event lines / surprises to draw
+
+input group "[NW] === Panel ==="
+input int    NW_InpBtnX            = 10;     // Buttons X (left layout)
+input int    NW_InpBtnY            = 20;     // Buttons Y (left layout)
+input int    NW_InpFontSize        = 8;      // Panel font size
+input bool   NW_InpPanelRight      = true;   // Panel on the right side of the chart
+input int    NW_InpPanelY          = 20;     // Panel Y (right side)
+input int    NW_InpPanelW          = 300;    // Panel + buttons width (right side)
+input int    NW_InpBtnCols         = 3;      // Button columns above the panel
+
+input group "[NW] === Colors ==="
+input color  NW_InpBullColor       = C'38,166,154';
+input color  NW_InpBearColor       = C'239,83,80';
+input color  NW_InpHighColor       = clrRed;
+input color  NW_InpModColor        = clrOrange;
+input color  NW_InpLowColor        = clrGray;
+input color  NW_InpBlackoutColor   = C'70,25,30';
+
+//==================================================================
+// CONSTANTS / GLOBALS
+//==================================================================
+#define NW_PFX        "NEWS_"
+#define NW_NB         5
+#define NW_T_UP       0
+#define NW_T_LINES    1
+#define NW_T_BLACK    2
+#define NW_T_SURP     3
+#define NW_T_PANEL    4
+#define NW_VOTE_HOURS 4
+#define NW_MAX_UP     6
+#define NW_MAX_REL    4
+#define NW_ST_CLEAR   0
+#define NW_ST_PRE     1
+#define NW_ST_LIVE    2
+#define NW_ST_POST    3
+
+string NW_g_btnTxt[NW_NB] = {"UPCOMING","EVENT LINES","BLACKOUT","SURPRISE","PANEL"};
+string NW_g_btnTip[NW_NB] = {
+ "Upcoming economic calendar events of this symbol's currencies (list in the panel): time, countdown, importance, forecast and previous.",
+ "Vertical line at each recent / upcoming event, coloured by importance (red high, orange moderate) and labelled with the event name.",
+ "Blackout: shaded window of +/- N minutes around every high-impact event. Spreads widen and price whipsaws - no new trades.",
+ "Surprise: released events labelled with actual vs forecast and the calendar impact sign (+ good / - bad for that currency).",
+ "Show / hide the NEWS panel."};
+bool   NW_g_on[NW_NB];
+
+
+bool NW_On(int t)       { return NW_g_on[t] && (t == NW_T_PANEL || Hub_Visible(9)); }
+bool NW_BtnShown(int i) { int a = Hub_Active(); return a < 0 || a == 9; }
+
+struct NW_SNewsItem
+{
+   datetime tm;       // event time (trade server)
+   string   cur;      // currency
+   string   nm;       // event name
+   int      imp;      // 3 high, 2 moderate, 1 low
+   bool     exact;    // exact time (not all-day / tentative)
+   bool     hasA;     // actual released
+   bool     hasF;     // forecast known
+   bool     hasP;     // previous known
+   double   act;
+   double   fc;
+   double   prv;
+   int      impact;   // +1 positive, -1 negative, 0 n/a (for the event's currency)
+   int      dig;      // display digits
+   string   unit;     // "K", "M", "%" ...
+   ulong    eid;      // calendar event id
+   bool     cb;       // FOMC / rate decision: long post-event blackout
+   bool     nodir;    // FOMC / rate decision / speech: blackout only, never a directional vote
+   double   zs;       // surprise z = (A - F) / stdev of the last 12 (A - F)
+   bool     zok;      // zs computed
+};
+
+double    NW_g_buf[];
+double    NW_g_h[], NW_g_l[], NW_g_c[];
+datetime  NW_g_t[];
+int       NW_g_total = 0;
+datetime  NW_g_lastBar = 0;
+int       NW_g_obj = 0, NW_g_prevRows = 0;
+
+string    NW_g_curs[];
+int       NW_g_ncur = 0;
+string    NW_g_base = "", NW_g_quote = "";
+NW_SNewsItem NW_g_ev[];
+int       NW_g_nev = 0;
+datetime  NW_g_now = 0;
+bool      NW_g_tester = false;
+bool      NW_g_loadOk = false;
+int       NW_g_err = 0;
+
+bool      NW_g_blackout = false;   // true while inside a blackout window (PRE or LIVE)
+int       NW_g_state = NW_ST_CLEAR;
+double    NW_g_score = 0;
+string    NW_g_blackTxt = "";
+int       NW_g_vote = 0;
+string    NW_g_voteWhy = "";
+
+string NW_g_dk[]; string NW_g_dv[]; color NW_g_dc[]; int NW_g_dt[]; int NW_g_dn = 0;
+string NW_g_symUp = "", NW_g_symDn = "";
+
+//==================================================================
+// HELPERS
+//==================================================================
+int    NW_IMax(int a, int b) { return a > b ? a : b; }
+int    NW_IMin(int a, int b) { return a < b ? a : b; }
+long   NW_LAbs(long x)       { return x < 0 ? -x : x; }
+int    NW_Cols()             { return NW_IMax(1, NW_InpBtnCols); }
+string NW_NewName()          { NW_g_obj++; return NW_PFX + "o" + IntegerToString(NW_g_obj); }
+string NW_DirStr(int d)      { return d > 0 ? "BULLISH " + NW_g_symUp : (d < 0 ? "BEARISH " + NW_g_symDn : "NEUTRAL"); }
+color  NW_DirClr(int d)      { return d > 0 ? NW_InpBullColor : (d < 0 ? NW_InpBearColor : clrSilver); }
+color  NW_ImpClr(int imp)    { return imp >= 3 ? NW_InpHighColor : (imp == 2 ? NW_InpModColor : NW_InpLowColor); }
+string NW_ImpStr(int imp)    { return imp >= 3 ? "HIGH" : (imp == 2 ? "MED" : "LOW"); }
+string NW_StateStr(int st)   { return st == NW_ST_PRE ? "PRE - blackout" : (st == NW_ST_LIVE ? "LIVE - blackout" : (st == NW_ST_POST ? "POST - surprise vote" : "CLEAR")); }
+int    NW_AfterMin(int i)    { return NW_g_ev[i].cb ? NW_InpBlackoutCB : NW_InpBlackoutMin; }
+
+string NW_Dur(long s)
+{
+   if(s < 0) s = -s;
+   long m = s / 60;
+   if(m >= 1440) return StringFormat("%dd%02dh", (int)(m / 1440), (int)((m % 1440) / 60));
+   if(m >= 60)   return StringFormat("%dh%02dm", (int)(m / 60), (int)(m % 60));
+   return StringFormat("%dm", (int)m);
+}
+
+string NW_ValStr(double v, int dig, string unit)
+{
+   return DoubleToString(v, dig) + unit;
+}
+
+int NW_ImpOf(ENUM_CALENDAR_EVENT_IMPORTANCE i)
+{
+   if(i == CALENDAR_IMPORTANCE_HIGH)     return 3;
+   if(i == CALENDAR_IMPORTANCE_MODERATE) return 2;
+   if(i == CALENDAR_IMPORTANCE_LOW)      return 1;
+   return 0;
+}
+
+string NW_UnitStr(const MqlCalendarEvent &ev)
+{
+   string m = "";
+   if(ev.multiplier == CALENDAR_MULTIPLIER_THOUSANDS)      m = "K";
+   else if(ev.multiplier == CALENDAR_MULTIPLIER_MILLIONS)  m = "M";
+   else if(ev.multiplier == CALENDAR_MULTIPLIER_BILLIONS)  m = "B";
+   else if(ev.multiplier == CALENDAR_MULTIPLIER_TRILLIONS) m = "T";
+   if(ev.unit == CALENDAR_UNIT_PERCENT) m += "%";
+   return m;
+}
+
+// direction for THIS symbol of a currency-relative impact sign: base currency +, quote currency -
+int NW_SymDir(string cur, int sign)
+{
+   if(cur == NW_g_base)  return sign;
+   if(cur == NW_g_quote) return -sign;
+   return 0;
+}
+
+string NW_SignStr(int i)
+{
+   if(NW_g_ev[i].impact > 0) return "(+)";
+   if(NW_g_ev[i].impact < 0) return "(-)";
+   if(NW_g_ev[i].hasA && NW_g_ev[i].hasF)
+      return NW_g_ev[i].act > NW_g_ev[i].fc ? "(>F)" : (NW_g_ev[i].act < NW_g_ev[i].fc ? "(<F)" : "(=F)");
+   return "";
+}
+
+string NW_SurpTxt(int i)
+{
+   string s = NW_g_ev[i].cur + " " + NW_g_ev[i].nm + ": A " + NW_ValStr(NW_g_ev[i].act, NW_g_ev[i].dig, NW_g_ev[i].unit);
+   if(NW_g_ev[i].hasF) s += " vs F " + NW_ValStr(NW_g_ev[i].fc, NW_g_ev[i].dig, NW_g_ev[i].unit);
+   return s + " " + NW_SignStr(i);
+}
+
+void NW_VL(datetime t, color c, ENUM_LINE_STYLE st, string tip)
+{
+   string n = NW_NewName();
+   if(!ObjectCreate(0, n, OBJ_VLINE, 0, t, 0)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, 1);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+   ObjectSetString(0, n, OBJPROP_TEXT, tip);
+   ObjectSetString(0, n, OBJPROP_TOOLTIP, tip);
+}
+
+void NW_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   string n = NW_NewName();
+   if(!ObjectCreate(0, n, OBJ_TEXT, 0, t, p)) return;
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void NW_Shade(datetime t1, double p1, datetime t2, double p2, color c)
+{
+   string n = NW_NewName();
+   if(!ObjectCreate(0, n, OBJ_RECTANGLE, 0, t1, p1, t2, p2)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FILL, true);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+//==================================================================
+// CALENDAR
+//==================================================================
+bool NW_CurOk(string c)
+{
+   string all = "USD,EUR,GBP,JPY,CHF,AUD,NZD,CAD,CNY,CNH,HKD,SGD,SEK,NOK,DKK,PLN,HUF,CZK,TRY,ZAR,MXN,BRL,INR,KRW,RUB";
+   return StringLen(c) == 3 && StringFind(all, c) >= 0;
+}
+
+void NW_ParseCurrencies()
+{
+   string sym = _Symbol;
+   StringToUpper(sym);
+   bool gold = (StringFind(sym, "XAU") >= 0 || StringFind(sym, "GOLD") >= 0);
+   string a = StringSubstr(sym, 0, 3), b = StringSubstr(sym, 3, 3);
+   if(gold)                     { NW_g_base = "XAU"; NW_g_quote = "USD"; }
+   else if(NW_CurOk(a) && NW_CurOk(b)) { NW_g_base = a; NW_g_quote = b; }
+   else
+   {
+      NW_g_base  = SymbolInfoString(_Symbol, SYMBOL_CURRENCY_BASE);
+      NW_g_quote = SymbolInfoString(_Symbol, SYMBOL_CURRENCY_PROFIT);
+      StringToUpper(NW_g_base);
+      StringToUpper(NW_g_quote);
+   }
+   string s = NW_InpCurrencies;
+   StringToUpper(s);
+   StringReplace(s, " ", "");
+   StringReplace(s, ";", ",");
+   if(s == "")
+   {
+      if(gold) s = "USD";
+      else     s = (NW_g_base == NW_g_quote) ? NW_g_base : NW_g_base + "," + NW_g_quote;
+   }
+   string parts[];
+   int n = StringSplit(s, ',', parts);
+   ArrayResize(NW_g_curs, 0);
+   NW_g_ncur = 0;
+   for(int i = 0; i < n; i++)
+   {
+      if(StringLen(parts[i]) != 3) continue;
+      bool dup = false;
+      for(int k = 0; k < NW_g_ncur; k++) if(NW_g_curs[k] == parts[i]) dup = true;
+      if(dup) continue;
+      ArrayResize(NW_g_curs, NW_g_ncur + 1);
+      NW_g_curs[NW_g_ncur] = parts[i];
+      NW_g_ncur++;
+   }
+   if(NW_g_ncur == 0)
+   {
+      ArrayResize(NW_g_curs, 1);
+      NW_g_curs[0] = "USD";
+      NW_g_ncur = 1;
+   }
+}
+
+// surprise z = (A - F) / stdev of this event's last 12 (A - F); too little history: any non-zero surprise = 1
+double NW_SurpriseZ(ulong eid, datetime tm, double s)
+{
+   if(s == 0) return 0;
+   MqlCalendarValue h[];
+   double d[];
+   int m = 0;
+   if(CalendarValueHistoryByEvent(eid, h, tm - (datetime)(5 * 365 * 86400), tm - 60))
+   {
+      int n = ArraySize(h);
+      for(int i = n - 1; i >= 0 && m < 12; i--)
+      {
+         if(h[i].actual_value == LONG_MIN || h[i].forecast_value == LONG_MIN) continue;
+         ArrayResize(d, m + 1);
+         d[m] = (double)(h[i].actual_value - h[i].forecast_value) / 1000000.0;
+         m++;
+      }
+   }
+   if(m < 4) return s > 0 ? 1.0 : -1.0;
+   double mean = 0, var = 0;
+   for(int i = 0; i < m; i++) mean += d[i];
+   mean /= m;
+   for(int i = 0; i < m; i++) var += (d[i] - mean) * (d[i] - mean);
+   double sd = MathSqrt(var / (m - 1));
+   if(sd <= 0) return s > 0 ? 1.0 : -1.0;
+   return s / sd;
+}
+
+void NW_LoadNews()
+{
+   NW_g_nev = 0;
+   ArrayResize(NW_g_ev, 0);
+   NW_g_now = TimeTradeServer();
+   NW_g_loadOk = false;
+   if(NW_g_tester) return;
+   int backH = NW_IMax(NW_IMax(NW_InpHoursBack, NW_VOTE_HOURS), NW_InpDays * 24);
+   datetime from = NW_g_now - (datetime)(backH * 3600);
+   datetime to   = NW_g_now + (datetime)(NW_InpHoursAhead * 3600);
+   int minImp = (NW_InpMinImportance == NW_NWI_HIGH) ? 3 : 2;
+   for(int c = 0; c < NW_g_ncur; c++)
+   {
+      MqlCalendarValue vals[];
+      ResetLastError();
+      if(!CalendarValueHistory(vals, from, to, NULL, NW_g_curs[c]))
+      {
+         NW_g_err = GetLastError();
+         continue;
+      }
+      NW_g_loadOk = true;
+      int n = ArraySize(vals);
+      for(int i = 0; i < n; i++)
+      {
+         MqlCalendarEvent ev;
+         if(!CalendarEventById(vals[i].event_id, ev)) continue;
+         int imp = NW_ImpOf(ev.importance);
+         if(imp < minImp) continue;
+         int k = NW_g_nev;
+         ArrayResize(NW_g_ev, k + 1, 64);
+         NW_g_ev[k].tm    = vals[i].time;
+         NW_g_ev[k].cur   = NW_g_curs[c];
+         NW_g_ev[k].nm    = ev.name;
+         NW_g_ev[k].imp   = imp;
+         NW_g_ev[k].exact = (ev.time_mode == CALENDAR_TIMEMODE_DATETIME);
+         NW_g_ev[k].hasA  = (vals[i].actual_value != LONG_MIN);
+         NW_g_ev[k].hasF  = (vals[i].forecast_value != LONG_MIN);
+         NW_g_ev[k].hasP  = (vals[i].prev_value != LONG_MIN);
+         NW_g_ev[k].act   = NW_g_ev[k].hasA ? vals[i].actual_value / 1000000.0 : 0.0;
+         NW_g_ev[k].fc    = NW_g_ev[k].hasF ? vals[i].forecast_value / 1000000.0 : 0.0;
+         NW_g_ev[k].prv   = NW_g_ev[k].hasP ? vals[i].prev_value / 1000000.0 : 0.0;
+         int ip = 0;
+         if(vals[i].impact_type == CALENDAR_IMPACT_POSITIVE) ip = 1;
+         if(vals[i].impact_type == CALENDAR_IMPACT_NEGATIVE) ip = -1;
+         NW_g_ev[k].impact = ip;
+         int dg = (int)ev.digits;
+         if(dg > 6) dg = 6;
+         if(dg < 0) dg = 0;
+         NW_g_ev[k].dig  = dg;
+         NW_g_ev[k].unit = NW_UnitStr(ev);
+         NW_g_ev[k].eid  = vals[i].event_id;
+         string up = ev.name;
+         StringToUpper(up);
+         bool rate = (StringFind(up, "FOMC") >= 0 || StringFind(up, "INTEREST RATE") >= 0 || StringFind(up, "RATE DECISION") >= 0
+                      || StringFind(up, "MONETARY POLICY") >= 0 || StringFind(up, "CASH RATE") >= 0);
+         bool talk = (StringFind(up, "SPEECH") >= 0 || StringFind(up, "SPEAKS") >= 0 || StringFind(up, "TESTIMONY") >= 0
+                      || StringFind(up, "PRESS CONFERENCE") >= 0 || StringFind(up, "MINUTES") >= 0);
+         NW_g_ev[k].cb    = rate;
+         NW_g_ev[k].nodir = rate || talk;
+         NW_g_ev[k].zs    = 0;
+         NW_g_ev[k].zok   = false;
+         NW_g_nev++;
+      }
+   }
+   // sort by time (insertion sort, small arrays)
+   for(int i = 1; i < NW_g_nev; i++)
+   {
+      NW_SNewsItem tmp;
+      tmp = NW_g_ev[i];
+      int j = i - 1;
+      while(j >= 0 && NW_g_ev[j].tm > tmp.tm)
+      {
+         NW_g_ev[j + 1] = NW_g_ev[j];
+         j--;
+      }
+      NW_g_ev[j + 1] = tmp;
+   }
+   // surprise z only for released high-impact events inside the vote window
+   datetime zlim = NW_g_now - (datetime)(NW_VOTE_HOURS * 3600);
+   for(int i = 0; i < NW_g_nev; i++)
+   {
+      if(NW_g_ev[i].imp < 3 || !NW_g_ev[i].hasA || !NW_g_ev[i].hasF || NW_g_ev[i].tm > NW_g_now || NW_g_ev[i].tm < zlim) continue;
+      NW_g_ev[i].zs  = NW_SurpriseZ(NW_g_ev[i].eid, NW_g_ev[i].tm, NW_g_ev[i].act - NW_g_ev[i].fc);
+      NW_g_ev[i].zok = true;
+   }
+}
+
+void NW_ComputeVote()
+{
+   NW_g_vote = 0;
+   NW_g_blackout = false;
+   NW_g_blackTxt = "";
+   NW_g_state = NW_ST_CLEAR;
+   NW_g_score = 0;
+   NW_g_voteWhy = "no recent high-impact surprise";
+   if(NW_g_tester) { NW_g_voteWhy = "calendar not available in the strategy tester"; return; }
+   // state: PRE (T-pre .. T), LIVE (T .. T+after), POST (1 h after the window), else CLEAR
+   int bi = -1, bpr = 0;
+   long best = 0;
+   for(int i = 0; i < NW_g_nev; i++)
+   {
+      if(NW_g_ev[i].imp < 3 || !NW_g_ev[i].exact) continue;
+      long d = (long)(NW_g_now - NW_g_ev[i].tm);
+      long after = (long)NW_AfterMin(i) * 60;
+      int st = NW_ST_CLEAR;
+      if(d < 0 && -d <= (long)NW_InpBlackoutPre * 60) st = NW_ST_PRE;
+      else if(d >= 0 && d <= after)                st = NW_ST_LIVE;
+      else if(d > after && d <= after + 3600)      st = NW_ST_POST;
+      if(st == NW_ST_CLEAR) continue;
+      int pr = (st == NW_ST_LIVE) ? 3 : (st == NW_ST_PRE ? 2 : 1);
+      if(bi < 0 || pr > bpr || (pr == bpr && NW_LAbs(d) < best)) { bi = i; bpr = pr; best = NW_LAbs(d); NW_g_state = st; }
+   }
+   if(NW_g_state == NW_ST_PRE || NW_g_state == NW_ST_LIVE)
+   {
+      long dd = (long)(NW_g_ev[bi].tm - NW_g_now);
+      NW_g_blackout = true;
+      if(dd >= 0) NW_g_blackTxt = NW_g_ev[bi].cur + " " + NW_g_ev[bi].nm + " in " + IntegerToString(dd / 60) + " min";
+      else        NW_g_blackTxt = NW_g_ev[bi].cur + " " + NW_g_ev[bi].nm + " released " + IntegerToString((-dd) / 60) + " min ago";
+      NW_g_voteWhy = "NEWS BLACKOUT: " + NW_g_blackTxt;
+      return;
+   }
+   // directional vote only from meaningful surprises (|z| >= 1), sign from impact_type, 60-min half-life, max 4 h
+   datetime lim = NW_g_now - (datetime)(NW_VOTE_HOURS * 3600);
+   double sc = 0;
+   string why = "";
+   for(int i = NW_g_nev - 1; i >= 0; i--)
+   {
+      if(NW_g_ev[i].tm > NW_g_now || NW_g_ev[i].tm < lim) continue;
+      if(NW_g_ev[i].imp < 3 || !NW_g_ev[i].hasA || NW_g_ev[i].impact == 0 || NW_g_ev[i].nodir || !NW_g_ev[i].zok) continue;
+      if(MathAbs(NW_g_ev[i].zs) < 1.0) continue;
+      int v = NW_SymDir(NW_g_ev[i].cur, NW_g_ev[i].impact);
+      if(v == 0) continue;
+      double ageMin = (double)(NW_g_now - NW_g_ev[i].tm) / 60.0;
+      sc += v * MathPow(0.5, ageMin / 60.0) * MathMin(MathAbs(NW_g_ev[i].zs), 3.0);
+      if(why == "")
+         why = NW_g_ev[i].cur + " " + NW_g_ev[i].nm + (NW_g_ev[i].impact > 0 ? " positive" : " negative") + " for " + NW_g_ev[i].cur
+               + StringFormat(" (z %+.1f, ", NW_g_ev[i].zs) + NW_Dur((long)(NW_g_now - NW_g_ev[i].tm)) + " ago)";
+   }
+   NW_g_score = sc;
+   if(sc >= 0.5)       NW_g_vote = 1;
+   else if(sc <= -0.5) NW_g_vote = -1;
+   if(why != "") NW_g_voteWhy = why + StringFormat(" score %+.2f", sc) + (NW_g_vote == 0 ? " - decayed" : "");
+}
+
+void NW_Compute()
+{
+   NW_LoadNews();
+   NW_ComputeVote();
+   if(NW_g_total > 0 && ArraySize(NW_g_buf) >= NW_g_total)
+   {
+      ArrayInitialize(NW_g_buf, EMPTY_VALUE);
+      NW_g_buf[NW_g_total - 1] = NW_g_vote;
+   }
+}
+
+//==================================================================
+// DRAWING
+//==================================================================
+void NW_DrawAll()
+{
+   ObjectsDeleteAll(0, NW_PFX + "o");
+   NW_g_obj = 0;
+   if(NW_g_total < 50) return;
+   datetime from = NW_g_now - (datetime)(NW_InpDays * 86400);
+   datetime to   = NW_g_now + (datetime)(NW_InpHoursAhead * 3600);
+   double hi = -DBL_MAX, lo = DBL_MAX;
+   for(int i = NW_IMax(0, NW_g_total - 200); i < NW_g_total; i++) { hi = MathMax(hi, NW_g_h[i]); lo = MathMin(lo, NW_g_l[i]); }
+   double rng = MathMax(hi - lo, 10 * _Point);
+   datetime lastT = 0, lastBlk = 0;
+   int stack = 0;
+   for(int i = 0; i < NW_g_nev; i++)
+   {
+      if(NW_g_ev[i].tm < from || NW_g_ev[i].tm > to) continue;
+      if(NW_g_ev[i].tm == lastT) stack++;
+      else { stack = 0; lastT = NW_g_ev[i].tm; }
+      bool fut = (NW_g_ev[i].tm > NW_g_now);
+      color c = NW_ImpClr(NW_g_ev[i].imp);
+      string nm = NW_g_ev[i].cur + " " + NW_g_ev[i].nm;
+      if(NW_On(NW_T_LINES))
+      {
+         NW_VL(NW_g_ev[i].tm, c, fut ? STYLE_DASH : STYLE_DOT, nm);
+         NW_Txt(NW_g_ev[i].tm, hi - stack * rng * 0.035, " " + nm, c, 7, ANCHOR_LEFT_UPPER);
+      }
+      if(NW_On(NW_T_BLACK) && NW_g_ev[i].imp >= 3 && NW_g_ev[i].exact && NW_g_ev[i].tm != lastBlk)
+      {
+         lastBlk = NW_g_ev[i].tm;
+         datetime b1 = NW_g_ev[i].tm - (datetime)(NW_InpBlackoutPre * 60);
+         datetime b2 = NW_g_ev[i].tm + (datetime)(NW_AfterMin(i) * 60);
+         NW_Shade(b1, hi + rng, b2, lo - rng, NW_InpBlackoutColor);
+         NW_Txt(b1, lo, "NEWS BLACKOUT", NW_InpHighColor, 6, ANCHOR_LEFT_UPPER);
+      }
+      if(NW_On(NW_T_SURP) && !fut && NW_g_ev[i].hasA)
+      {
+         int sh = iBarShift(_Symbol, PERIOD_CURRENT, NW_g_ev[i].tm, false);
+         if(sh >= 0)
+         {
+            double p = iHigh(_Symbol, PERIOD_CURRENT, sh) + rng * 0.02 + stack * rng * 0.035;
+            int sd = NW_SymDir(NW_g_ev[i].cur, NW_g_ev[i].impact);
+            color sc = (sd != 0) ? NW_DirClr(sd) : (NW_g_ev[i].impact > 0 ? NW_InpBullColor : (NW_g_ev[i].impact < 0 ? NW_InpBearColor : clrSilver));
+            NW_Txt(NW_g_ev[i].tm, p, NW_SurpTxt(i), sc, 7, ANCHOR_LOWER);
+         }
+      }
+   }
+   ObjectsDeleteAll(0, NW_PFX + "D_");
+   NW_g_prevRows = 0;
+   ObjectsDeleteAll(0, NW_PFX + "B_");
+   NW_DrawButtons();
+}
+
+//==================================================================
+// BUTTONS / PANEL
+//==================================================================
+string NW_GVName(int i) { return NW_PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+void NW_LoadStates() { for(int i = 0; i < NW_NB; i++) { string n = NW_GVName(i); NW_g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : true; } }
+void NW_SaveStates() { for(int i = 0; i < NW_NB; i++) GlobalVariableSet(NW_GVName(i), NW_g_on[i] ? 1.0 : 0.0); }
+int  NW_PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - NW_InpPanelW - 10; }
+
+void NW_DrawButtons()
+{
+   int h = 18, gap = 2;
+   int cols = NW_InpPanelRight ? NW_Cols() : NW_NB;
+   int bw = NW_InpPanelRight ? (NW_InpPanelW - gap * (cols - 1)) / cols : 90;
+   int x0 = NW_InpPanelRight ? NW_PanelX() : NW_InpBtnX;
+   int y0 = NW_InpPanelRight ? NW_InpPanelY : NW_InpBtnY;
+   for(int i = 0; i < NW_NB; i++)
+   {
+      string n = NW_PFX + "B_" + IntegerToString(i);
+      if(!NW_BtnShown(i)) { ObjectDelete(0, n); continue; }
+      if(ObjectFind(0, n) < 0)
+      {
+         ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
+         ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
+      }
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + (i % cols) * (bw + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + (i / cols) * (h + gap));
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
+      ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+      ObjectSetString(0, n, OBJPROP_TEXT, NW_g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, NW_g_btnTip[i]);
+      ObjectSetInteger(0, n, OBJPROP_BGCOLOR, NW_g_on[i] ? C'25,70,120' : C'45,45,55');
+      ObjectSetInteger(0, n, OBJPROP_COLOR, NW_g_on[i] ? clrWhite : C'140,140,150');
+      ObjectSetInteger(0, n, OBJPROP_STATE, false);
+   }
+}
+
+void NW_AddRow(string k, string v, color c, int t)
+{
+   ArrayResize(NW_g_dk, NW_g_dn + 1); ArrayResize(NW_g_dv, NW_g_dn + 1); ArrayResize(NW_g_dc, NW_g_dn + 1); ArrayResize(NW_g_dt, NW_g_dn + 1);
+   NW_g_dk[NW_g_dn] = k; NW_g_dv[NW_g_dn] = v; NW_g_dc[NW_g_dn] = c; NW_g_dt[NW_g_dn] = t; NW_g_dn++;
+}
+
+void NW_WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < NW_g_dn; i++)
+   {
+      string key = NW_g_dk[i], val = NW_g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (NW_g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = NW_g_dc[i]; t[n] = NW_g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(NW_g_dk, n); ArrayResize(NW_g_dv, n); ArrayResize(NW_g_dc, n); ArrayResize(NW_g_dt, n);
+   for(int i = 0; i < n; i++) { NW_g_dk[i] = k[i]; NW_g_dv[i] = v[i]; NW_g_dc[i] = c[i]; NW_g_dt[i] = t[i]; }
+   NW_g_dn = n;
+}
+
+void NW_Lbl(string n, int x, int y, string txt, color c, int sz)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, n, OBJPROP_FONT, "Consolas");
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetString(0, n, OBJPROP_TEXT, txt == "" ? " " : txt);
+}
+
+void NW_DrawPanel(double px)
+{
+   if(!NW_On(NW_T_PANEL) || NW_g_total < 50 || !NW_BtnShown(0))
+   {
+      ObjectsDeleteAll(0, NW_PFX + "D_");
+      NW_g_prevRows = 0;
+      return;
+   }
+   NW_g_dn = 0;
+   color txt = C'200,205,215', acc = clrGold;
+   datetime now = TimeTradeServer();
+   NW_AddRow("NEWS - ECONOMIC CALENDAR", "", acc, 1);
+   NW_AddRow("NEWS VOTE", NW_DirStr(NW_g_vote), NW_DirClr(NW_g_vote), 0);
+   NW_AddRow("Why", NW_g_voteWhy, NW_g_blackout ? NW_InpHighColor : txt, 0);
+   if(NW_g_blackout) NW_AddRow("!! BLACKOUT !!", NW_g_blackTxt + " - no new trades", NW_InpHighColor, 0);
+   NW_AddRow("News state", NW_StateStr(NW_g_state), NW_g_blackout ? NW_InpHighColor : txt, 0);
+   string cl = "";
+   for(int i = 0; i < NW_g_ncur; i++) cl += (i > 0 ? "," : "") + NW_g_curs[i];
+   NW_AddRow("Currencies", cl + (NW_InpMinImportance == NW_NWI_HIGH ? "  (high only)" : "  (moderate + high)"), txt, 0);
+   NW_AddRow("Server time", TimeToString(now, TIME_DATE | TIME_MINUTES), txt, 0);
+   if(NW_g_tester)        NW_AddRow("Calendar", "not available in the strategy tester", clrOrangeRed, 0);
+   else if(!NW_g_loadOk)  NW_AddRow("Calendar", "no data yet (error " + IntegerToString(NW_g_err) + "), retry every 60 s", clrOrangeRed, 0);
+
+   if(NW_On(NW_T_UP))
+   {
+      NW_AddRow("UPCOMING (next " + IntegerToString(NW_InpHoursAhead) + "h)", "", acc, 2);
+      int cnt = 0;
+      datetime lim = now + (datetime)(NW_InpHoursAhead * 3600);
+      for(int i = 0; i < NW_g_nev && cnt < NW_MAX_UP; i++)
+      {
+         if(NW_g_ev[i].tm < now || NW_g_ev[i].tm > lim) continue;
+         cnt++;
+         string k = TimeToString(NW_g_ev[i].tm, TIME_MINUTES) + " in " + NW_Dur((long)(NW_g_ev[i].tm - now));
+         string v = NW_g_ev[i].cur + " " + NW_ImpStr(NW_g_ev[i].imp) + " " + NW_g_ev[i].nm;
+         if(NW_g_ev[i].hasF) v += "  F " + NW_ValStr(NW_g_ev[i].fc, NW_g_ev[i].dig, NW_g_ev[i].unit);
+         if(NW_g_ev[i].hasP) v += "  P " + NW_ValStr(NW_g_ev[i].prv, NW_g_ev[i].dig, NW_g_ev[i].unit);
+         NW_AddRow(k, v, NW_ImpClr(NW_g_ev[i].imp), 0);
+      }
+      if(cnt == 0) NW_AddRow("-", "no events", clrDimGray, 0);
+   }
+
+   NW_AddRow("RELEASED (last " + IntegerToString(NW_InpHoursBack) + "h)", "", acc, 2);
+   int cnt2 = 0;
+   datetime lim2 = now - (datetime)(NW_InpHoursBack * 3600);
+   for(int i = NW_g_nev - 1; i >= 0 && cnt2 < NW_MAX_REL; i--)
+   {
+      if(NW_g_ev[i].tm > now || NW_g_ev[i].tm < lim2) continue;
+      cnt2++;
+      string k = TimeToString(NW_g_ev[i].tm, TIME_MINUTES) + " " + NW_Dur((long)(now - NW_g_ev[i].tm)) + " ago";
+      string v = NW_g_ev[i].cur + " " + NW_ImpStr(NW_g_ev[i].imp) + " " + NW_g_ev[i].nm + ": ";
+      if(NW_g_ev[i].hasA)
+      {
+         v += "A " + NW_ValStr(NW_g_ev[i].act, NW_g_ev[i].dig, NW_g_ev[i].unit);
+         if(NW_g_ev[i].hasF) v += " vs F " + NW_ValStr(NW_g_ev[i].fc, NW_g_ev[i].dig, NW_g_ev[i].unit);
+         v += " " + NW_SignStr(i);
+         if(NW_g_ev[i].zok) v += StringFormat(" z %+.1f", NW_g_ev[i].zs);
+         if(NW_g_ev[i].nodir) v += " (no vote)";
+      }
+      else v += "actual pending";
+      int sd = NW_SymDir(NW_g_ev[i].cur, NW_g_ev[i].impact);
+      NW_AddRow(k, v, sd != 0 ? NW_DirClr(sd) : txt, 0);
+   }
+   if(cnt2 == 0) NW_AddRow("-", "none", clrDimGray, 0);
+   NW_AddRow("Vote rule", "blackout " + IntegerToString(NW_InpBlackoutPre) + " min before to " + IntegerToString(NW_InpBlackoutMin) + " min after high impact ("
+          + IntegerToString(NW_InpBlackoutCB) + " for FOMC / rates) = 0; else surprises |z| >= 1 in the last " + IntegerToString(NW_VOTE_HOURS)
+          + "h, 60 min half-life: good for base = up, good for quote = down (gold: USD reversed); FOMC / speeches never vote", clrDimGray, 0);
+   NW_AddRow("Note", "the economic calendar works live only - not in the Strategy Tester", clrDimGray, 0);
+
+   int rows = NW_InpPanelRight ? (NW_NB + NW_Cols() - 1) / NW_Cols() : 1;
+   int rh = NW_InpFontSize + 7, W = NW_InpPanelRight ? NW_InpPanelW : 380;
+   int x = NW_InpPanelRight ? NW_PanelX() : NW_InpBtnX;
+   int y = (NW_InpPanelRight ? NW_InpPanelY : NW_InpBtnY) + rows * 20 + 4;
+   int vx = 122;
+   NW_WrapRows((int)((W - vx - 8) / (NW_InpFontSize * 0.75)));
+   string bg = NW_PFX + "D_bg";
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, NW_g_dn * rh + 12);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,20,28');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'70,80,100');
+   for(int i = 0; i < NW_g_dn; i++)
+   {
+      int yy = y + 6 + i * rh;
+      string kn = NW_PFX + "D_k" + IntegerToString(i), vn = NW_PFX + "D_v" + IntegerToString(i);
+      if(NW_g_dt[i] == 1)      { NW_Lbl(kn, x + 10, yy, NW_g_dk[i], NW_g_dc[i], NW_InpFontSize + 1); NW_Lbl(vn, x + 10, yy, " ", txt, NW_InpFontSize); }
+      else if(NW_g_dt[i] == 2) { NW_Lbl(kn, x + 8, yy + 2, "-- " + NW_g_dk[i] + " --", NW_g_dc[i], NW_InpFontSize); NW_Lbl(vn, x + 10, yy, " ", txt, NW_InpFontSize); }
+      else                  { NW_Lbl(kn, x + 10, yy, NW_g_dk[i], C'140,150,170', NW_InpFontSize); NW_Lbl(vn, x + vx, yy, NW_g_dv[i], NW_g_dc[i], NW_InpFontSize); }
+   }
+   for(int i = NW_g_dn; i < NW_g_prevRows; i++)
+   {
+      ObjectDelete(0, NW_PFX + "D_k" + IntegerToString(i));
+      ObjectDelete(0, NW_PFX + "D_v" + IntegerToString(i));
+   }
+   NW_g_prevRows = NW_g_dn;
+}
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int NW_OnInit()
+{
+   SetIndexBuffer(NW_BUF0 + 0, NW_g_buf, INDICATOR_DATA);
+   PlotIndexSetDouble(NW_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   NW_g_symUp = ShortToString(0x25B2); NW_g_symDn = ShortToString(0x25BC);
+   NW_g_tester = (MQLInfoInteger(MQL_TESTER) != 0);
+   NW_ParseCurrencies();
+   NW_LoadStates();
+   NW_DrawButtons();
+   EventSetTimer(60);
+   IndicatorSetString(INDICATOR_SHORTNAME, "News Calendar");
+   return(INIT_SUCCEEDED);
+}
+
+void NW_OnDeinit(const int reason)
+{
+   EventKillTimer();
+   ObjectsDeleteAll(0, NW_PFX);
+   ChartRedraw();
+}
+
+void NW_OnTimer()
+{
+   if(NW_g_total < 50) return;
+   NW_Compute();
+   NW_DrawAll();
+   NW_DrawPanel(NW_g_c[NW_g_total - 1]);
+   ChartRedraw();
+}
+
+void NW_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_CHART_CHANGE && NW_g_total > 50) { NW_DrawButtons(); NW_DrawPanel(NW_g_c[NW_g_total - 1]); ChartRedraw(); return; }
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+   string bp = NW_PFX + "B_";
+   if(StringFind(sparam, bp) != 0) return;
+   int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
+   if(i < 0 || i >= NW_NB) return;
+   NW_g_on[i] = !NW_g_on[i];
+   NW_SaveStates();
+   NW_DrawButtons();
+   if(NW_g_total > 50) { NW_DrawAll(); NW_DrawPanel(NW_g_c[NW_g_total - 1]); }
+   ChartRedraw();
+}
+
+int NW_OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < 60) return(0);
+   if(time[rates_total - 1] != NW_g_lastBar || prev_calculated == 0)
+   {
+      NW_g_lastBar = time[rates_total - 1];
+      NW_g_total = rates_total;
+      ArrayCopy(NW_g_h, high); ArrayCopy(NW_g_l, low);
+      ArrayCopy(NW_g_c, close); ArrayCopy(NW_g_t, time);
+      NW_Compute();
+      NW_DrawAll();
+   }
+   else if(NW_g_total == rates_total)
+   {
+      NW_g_c[rates_total - 1] = close[rates_total - 1];
+   }
+   NW_DrawButtons();
+   NW_DrawPanel(close[rates_total - 1]);
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+
+
+
+//==================================================================
+// ENGINE RK  (generated from Indicators/Risk_Manager.mq5)
+//==================================================================
+
+//+------------------------------------------------------------------+
+//|                                                 Risk_Manager.mq5 |
+//|   "RISK" - professional desk / prop-firm risk rules              |
+//|                                                                  |
+//|   LOT CALC    : lot size from % of equity and an ATR (or fixed)  |
+//|                 stop, rounded DOWN to the volume step            |
+//|   BUY / SELL  : trade plan from the current price: entry, SL,    |
+//|   PLAN          TP (reward:risk) with money at risk / to gain    |
+//|   EDGE        : spread cost vs stop, expectancy (R), Kelly,      |
+//|                 suggested risk, risk-of-ruin hint                |
+//|   DAILY GUARD : daily loss limit + max drawdown from peak equity |
+//|                 OK / CAUTION / STOP TRADING banner               |
+//|   Tool only: the vote is always 0 (no buy / sell signal).        |
+//|   Buffer "RISK" = suggested lot size on the last bar.            |
+//+------------------------------------------------------------------+
+
+//==================================================================
+// INPUTS
+//==================================================================
+input group "[RK] === Risk per trade ==="
+input double RK_InpRiskPct        = 1.0;    // Risk per trade (% of equity)
+input double RK_InpSLATR          = 1.5;    // Stop distance = x ATR
+input int    RK_InpSLPoints       = 0;      // Fixed stop in points (> 0 overrides the ATR stop)
+input double RK_InpRR             = 2.0;    // Reward : risk (TP = RR x stop)
+input double RK_InpWinRate        = 50.0;   // Win rate % (expectancy / Kelly; paste the suite's measured rate)
+input int    RK_InpTrades         = 50;     // Trades behind that win rate (Wilson lower bound)
+input double RK_InpCommission     = 0.0;    // Commission per lot, round turn (account currency)
+input int    RK_InpATRPeriod      = 14;     // ATR period (chart timeframe)
+
+input group "[RK] === Prop-firm guard ==="
+input double RK_InpInitBalance    = 0.0;    // Initial account balance (0 = use start-of-day equity)
+input double RK_InpDailyLossPct   = 4.0;    // Daily loss limit (% of initial balance, on equity)
+input double RK_InpMaxDrawdownPct = 8.0;    // Max drawdown (% from peak equity)
+
+input group "[RK] === Plan / Panel ==="
+input int    RK_InpPlanBars       = 20;     // BUY / SELL plan length (bars into the future)
+input int    RK_InpBtnX           = 10;     // Buttons X (left layout)
+input int    RK_InpBtnY           = 20;     // Buttons Y (left layout)
+input int    RK_InpFontSize       = 8;      // Panel font size
+input bool   RK_InpPanelRight     = true;   // Panel on the right side of the chart
+input int    RK_InpPanelY         = 20;     // Panel Y (right side)
+input int    RK_InpPanelW         = 300;    // Panel + buttons width (right side)
+input int    RK_InpBtnCols        = 3;      // Button columns above the panel
+
+input group "[RK] === Colors ==="
+input color  RK_InpBullColor      = C'38,166,154';
+input color  RK_InpBearColor      = C'239,83,80';
+input color  RK_InpEntryColor     = clrSilver;
+input color  RK_InpLotColor       = clrGold;
+
+//==================================================================
+// CONSTANTS / GLOBALS
+//==================================================================
+#define RK_PFX      "RISK_"
+#define RK_NB       5
+#define RK_T_BUY    0
+#define RK_T_SELL   1
+#define RK_T_LOT    2
+#define RK_T_GUARD  3
+#define RK_T_PANEL  4
+
+string RK_g_btnTxt[RK_NB] = {"BUY PLAN","SELL PLAN","LOT CALC","DAILY GUARD","PANEL"};
+string RK_g_btnTip[RK_NB] = {
+ "Buy plan from the current ask: entry, stop-loss and take-profit (reward:risk) with lots and money at risk.",
+ "Sell plan from the current bid: entry, stop-loss and take-profit (reward:risk) with lots and money at risk.",
+ "Lot calculator: lot size for the % of equity you risk and the ATR (or fixed) stop, shown at the price.",
+ "Daily guard (prop-firm rules): daily loss limit and max drawdown from peak equity. OK / CAUTION / STOP TRADING.",
+ "Show / hide the RISK panel."};
+bool   RK_g_on[RK_NB];
+
+
+bool RK_On(int t)       { return RK_g_on[t] && (t == RK_T_PANEL || Hub_Visible(10)); }
+bool RK_BtnShown(int i) { int a = Hub_Active(); return a < 0 || a == 10; }
+
+double   RK_g_buf[];
+double   RK_g_h[], RK_g_l[], RK_g_c[];
+datetime RK_g_t[];
+int      RK_g_total = 0;
+datetime RK_g_lastBar = 0;
+int      RK_g_obj = 0, RK_g_prevRows = 0;
+double   RK_g_planPx = 0;
+
+// account / position size
+double RK_g_bal = 0, RK_g_eq = 0, RK_g_riskMoney = 0;
+string RK_g_cur = "", RK_g_curSym = "$";
+double RK_g_atr = 0, RK_g_slDist = 0, RK_g_perLot = 0, RK_g_rawLots = 0, RK_g_lots = 0, RK_g_riskLots = 0, RK_g_rewardLots = 0;
+int    RK_g_volDig = 2;
+bool   RK_g_minOver = false;
+double RK_g_spreadPts = 0, RK_g_spreadPct = 0;
+// edge
+double RK_g_exp = 0, RK_g_kelly = 0, RK_g_qKelly = 0, RK_g_sugRisk = 0, RK_g_ror = 0, RK_g_beWin = 0, RK_g_pL = 0, RK_g_cost = 0;
+double RK_g_floor = 0;
+// daily guard
+double RK_g_dayEq = 0, RK_g_peakEq = 0, RK_g_dayPL = 0, RK_g_dayPct = 0, RK_g_ddPct = 0, RK_g_dayUsed = 0, RK_g_ddUsed = 0, RK_g_room = 0;
+int    RK_g_riskStatus = 0;
+string RK_g_statusWhy = "";
+// suite interface (tool, not a signal)
+int    RK_g_vote = 0;
+string RK_g_voteWhy = "risk tool";
+
+string RK_g_dk[]; string RK_g_dv[]; color RK_g_dc[]; int RK_g_dt[]; int RK_g_dn = 0;
+
+//==================================================================
+// HELPERS
+//==================================================================
+int    RK_IMax(int a, int b) { return a > b ? a : b; }
+int    RK_IMin(int a, int b) { return a < b ? a : b; }
+string RK_Px(double p)       { return DoubleToString(p, _Digits); }
+datetime RK_FT(int bars)     { return RK_g_t[RK_g_total - 1] + (datetime)(PeriodSeconds() * bars); }
+string RK_NewName()          { RK_g_obj++; return RK_PFX + "o" + IntegerToString(RK_g_obj); }
+string RK_LotStr(double v)   { return DoubleToString(v, RK_g_volDig); }
+string RK_Money(double v)    { return (v < 0 ? "-" : "") + RK_g_curSym + DoubleToString(MathAbs(v), 2); }
+string RK_SMoney(double v)   { return (v < 0 ? "-" : "+") + RK_g_curSym + DoubleToString(MathAbs(v), 2); }
+color  RK_UseClr(double u)   { return u >= 100.0 ? RK_InpBearColor : (u > 50.0 ? clrOrange : RK_InpBullColor); }
+
+string RK_StatusTxt(int s)
+{
+   if(s >= 2) return "STOP TRADING";
+   if(s == 1) return "CAUTION";
+   return "OK";
+}
+
+color RK_StatusClr(int s)
+{
+   if(s >= 2) return C'170,30,30';
+   if(s == 1) return C'175,110,0';
+   return C'20,110,60';
+}
+
+int RK_VolDigits(double step)
+{
+   int d = 0;
+   double s = step;
+   while(d < 8 && s > 0 && MathAbs(s - MathRound(s)) > 1e-8) { s *= 10.0; d++; }
+   return d;
+}
+
+void RK_HL(datetime t1, datetime t2, double p, color c, ENUM_LINE_STYLE st, int w)
+{
+   string n = RK_NewName();
+   if(!ObjectCreate(0, n, OBJ_TREND, 0, t1, p, t2, p)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void RK_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   string n = RK_NewName();
+   if(!ObjectCreate(0, n, OBJ_TEXT, 0, t, p)) return;
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void RK_Zone(datetime t1, double p1, datetime t2, double p2, color c)
+{
+   string n = RK_NewName();
+   if(!ObjectCreate(0, n, OBJ_RECTANGLE, 0, t1, p1, t2, p2)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FILL, true);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+//==================================================================
+// COMPUTE
+//==================================================================
+// ATR = simple average of the true range of the last closed bars (as the MT5 ATR)
+void RK_ComputeATR()
+{
+   RK_g_atr = 0;
+   int n = RK_InpATRPeriod;
+   if(n < 1 || RK_g_total < n + 2) return;
+   double s = 0;
+   for(int i = RK_g_total - 1 - n; i < RK_g_total - 1; i++)
+      s += MathMax(RK_g_h[i], RK_g_c[i - 1]) - MathMin(RK_g_l[i], RK_g_c[i - 1]);
+   RK_g_atr = s / n;
+}
+
+// daily loss limit + drawdown from peak equity (GlobalVariables survive restarts)
+void RK_ComputeGuard()
+{
+   RK_g_bal = AccountInfoDouble(ACCOUNT_BALANCE);
+   RK_g_eq  = AccountInfoDouble(ACCOUNT_EQUITY);
+   RK_g_riskStatus = 0;
+   RK_g_statusWhy = "no account data";
+   if(RK_g_eq <= 0) return;
+   MqlDateTime d;
+   TimeToStruct(TimeTradeServer(), d);
+   string acc = "_" + IntegerToString(AccountInfoInteger(ACCOUNT_LOGIN));
+   string key = RK_PFX + "dayEq_" + StringFormat("%04d%02d%02d", d.year, d.mon, d.day) + acc;
+   if(!GlobalVariableCheck(key)) GlobalVariableSet(key, RK_g_eq);
+   RK_g_dayEq = GlobalVariableGet(key);
+   if(RK_g_dayEq <= 0) RK_g_dayEq = RK_g_eq;
+   string pk = RK_PFX + "peakEq" + acc;
+   RK_g_peakEq = GlobalVariableCheck(pk) ? GlobalVariableGet(pk) : 0.0;
+   if(RK_g_eq > RK_g_peakEq) { RK_g_peakEq = RK_g_eq; GlobalVariableSet(pk, RK_g_peakEq); }
+   RK_g_dayPL  = RK_g_eq - RK_g_dayEq;
+   RK_g_dayPct = 100.0 * RK_g_dayPL / RK_g_dayEq;
+   RK_g_ddPct  = (RK_g_peakEq > 0) ? 100.0 * (RK_g_peakEq - RK_g_eq) / RK_g_peakEq : 0.0;
+   // prop-firm daily floor on EQUITY (floating P/L included): start-of-day equity - DailyLoss% of the initial balance
+   double base   = (RK_InpInitBalance > 0) ? RK_InpInitBalance : RK_g_dayEq;
+   double dayLim = base * RK_InpDailyLossPct / 100.0;
+   RK_g_floor = RK_g_dayEq - dayLim;
+   RK_g_dayUsed = (dayLim > 0) ? 100.0 * MathMax(0.0, -RK_g_dayPL) / dayLim : 0.0;
+   RK_g_ddUsed  = (RK_InpMaxDrawdownPct > 0) ? 100.0 * RK_g_ddPct / RK_InpMaxDrawdownPct : 0.0;
+   double u = MathMax(RK_g_dayUsed, RK_g_ddUsed);
+   RK_g_riskStatus = (u >= 100.0) ? 2 : (u > 50.0 ? 1 : 0);
+   RK_g_statusWhy = StringFormat("daily %.0f%% / DD %.0f%% of limit used", RK_g_dayUsed, RK_g_ddUsed);
+   // buffer = money that can still be lost before the first limit is hit
+   double dayRoom = RK_g_eq - RK_g_floor;
+   double ddRoom  = RK_g_peakEq * RK_InpMaxDrawdownPct / 100.0 - (RK_g_peakEq - RK_g_eq);
+   RK_g_room = MathMax(0.0, MathMin(dayRoom, ddRoom));
+}
+
+// Wilson LOWER bound (95%) of the win rate, costs in R, expectancy, Kelly ceiling, risk-of-ruin hint
+void RK_ComputeEdge()
+{
+   double p  = MathMax(0.0, MathMin(1.0, RK_InpWinRate / 100.0));
+   double rr = MathMax(0.01, RK_InpRR);
+   double n  = (double)RK_IMax(1, RK_InpTrades), z = 1.96;
+   RK_g_pL = (p + z * z / (2.0 * n) - z * MathSqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n))) / (1.0 + z * z / n);
+   RK_g_pL = MathMax(0.0, MathMin(1.0, RK_g_pL));
+   RK_g_exp    = RK_g_pL * rr - (1.0 - RK_g_pL) - RK_g_cost;
+   RK_g_kelly  = RK_g_pL - (1.0 - RK_g_pL) / rr;
+   RK_g_qKelly = (RK_g_kelly > 0) ? 100.0 * RK_g_kelly / 4.0 : 0.0;
+   RK_g_sugRisk = (RK_g_exp > 0) ? MathMin(RK_g_qKelly, RK_InpRiskPct) : 0.0;
+   RK_g_beWin  = 100.0 * (1.0 + RK_g_cost) / (rr + 1.0);
+   // diffusion approximation: P(ever losing C risk units) = exp(-2 * mu * C / var)
+   double units = (RK_InpRiskPct > 0) ? RK_InpMaxDrawdownPct / RK_InpRiskPct : 0.0;
+   double mg    = RK_g_exp + RK_g_cost;
+   double var   = RK_g_pL * rr * rr + (1.0 - RK_g_pL) - mg * mg;
+   if(RK_g_exp <= 0)    RK_g_ror = 100.0;
+   else if(var <= 0) RK_g_ror = 0.0;
+   else              RK_g_ror = 100.0 * MathExp(-2.0 * RK_g_exp * units / var);
+}
+
+void RK_ComputeRisk()
+{
+   RK_ComputeGuard();
+   RK_g_cur = AccountInfoString(ACCOUNT_CURRENCY);
+   RK_g_curSym = (RK_g_cur == "USD" || RK_g_cur == "") ? "$" : RK_g_cur + " ";
+   RK_g_riskMoney = RK_g_eq * RK_InpRiskPct / 100.0;
+   RK_g_slDist = (RK_InpSLPoints > 0) ? RK_InpSLPoints * _Point : RK_InpSLATR * RK_g_atr;
+   if(RK_g_slDist < 0) RK_g_slDist = 0;
+   double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
+   double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   // loss of 1 lot over the stop: terminal profit calculator, fallback distance / tick size * tick value
+   RK_g_perLot = 0.0;
+   double pl = 0.0;
+   if(RK_g_slDist > 0 && bid - RK_g_slDist > 0 && OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, bid, bid - RK_g_slDist, pl) && pl < 0)
+      RK_g_perLot = -pl;
+   else if(ts > 0 && RK_g_slDist > 0)
+      RK_g_perLot = RK_g_slDist / ts * tv;
+   double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
+   double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
+   double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
+   RK_g_volDig  = RK_VolDigits(step);
+   RK_g_rawLots = (RK_g_perLot > 0) ? RK_g_riskMoney / RK_g_perLot : 0.0;
+   double lots = (step > 0) ? MathFloor(RK_g_rawLots / step + 1e-7) * step : RK_g_rawLots;
+   RK_g_minOver = (RK_g_perLot > 0 && lots < vmin);
+   if(RK_g_minOver) lots = vmin;                       // smallest tradable size risks MORE than allowed
+   if(vmax > 0 && lots > vmax) lots = vmax;
+   RK_g_lots = NormalizeDouble(lots, RK_g_volDig);
+   RK_g_riskLots   = RK_g_lots * RK_g_perLot;
+   RK_g_rewardLots = RK_g_riskLots * RK_InpRR;
+   double sp = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+   if(sp <= 0 && ask > bid && bid > 0) sp = ask - bid;
+   RK_g_spreadPts = (_Point > 0) ? sp / _Point : 0.0;
+   RK_g_spreadPct = (RK_g_slDist > 0) ? 100.0 * sp / RK_g_slDist : 0.0;
+   // round-trip cost in R: (spread + commission per lot) / stop distance
+   RK_g_cost = (RK_g_perLot > 0) ? RK_g_spreadPct / 100.0 + MathMax(0.0, RK_InpCommission) / RK_g_perLot : 0.0;
+   RK_ComputeEdge();
+   RK_g_vote = 0;
+   RK_g_voteWhy = "risk tool";
+}
+
+void RK_Compute()
+{
+   RK_ComputeATR();
+   RK_ComputeRisk();
+}
+
+//==================================================================
+// DRAWING
+//==================================================================
+void RK_DrawPlans()
+{
+   ObjectsDeleteAll(0, RK_PFX + "o");
+   RK_g_obj = 0;
+   if(RK_g_total < 50) return;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   if(bid <= 0) bid = RK_g_c[RK_g_total - 1];
+   if(ask <= 0) ask = bid;
+   RK_g_planPx = bid;
+   if(RK_g_slDist <= 0) return;
+   datetime t0 = RK_g_t[RK_g_total - 1], t1 = RK_FT(RK_IMax(1, RK_InpPlanBars));
+   double slPts = (_Point > 0) ? RK_g_slDist / _Point : 0.0;
+   for(int k = 0; k < 2; k++)
+   {
+      int t = (k == 0) ? RK_T_BUY : RK_T_SELL;
+      if(!RK_On(t)) continue;
+      int dir = (k == 0) ? 1 : -1;
+      double e  = (dir > 0) ? ask : bid;
+      double sl = e - dir * RK_g_slDist, tp = e + dir * RK_g_slDist * RK_InpRR;
+      RK_Zone(t0, e, t1, sl, C'70,28,32');
+      RK_Zone(t0, e, t1, tp, C'18,62,55');
+      RK_HL(t0, t1, e, RK_InpEntryColor, STYLE_DASH, 1);
+      RK_HL(t0, t1, sl, RK_InpBearColor, STYLE_SOLID, 2);
+      RK_HL(t0, t1, tp, RK_InpBullColor, STYLE_SOLID, 2);
+      RK_Txt(t1, e, (dir > 0 ? "BUY " : "SELL ") + RK_Px(e) + StringFormat("  RR 1:%.1f", RK_InpRR), RK_InpEntryColor, 8, dir > 0 ? ANCHOR_RIGHT_UPPER : ANCHOR_RIGHT_LOWER);
+      RK_Txt(t1, sl, "SL " + RK_Px(sl) + StringFormat(" (%.0f pts)", slPts) + " | lots " + RK_LotStr(RK_g_lots) + " | -" + RK_Money(RK_g_riskLots),
+          RK_InpBearColor, 8, dir > 0 ? ANCHOR_RIGHT_UPPER : ANCHOR_RIGHT_LOWER);
+      RK_Txt(t1, tp, "TP " + RK_Px(tp) + " | +" + RK_Money(RK_g_rewardLots), RK_InpBullColor, 8, dir > 0 ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER);
+   }
+   if(RK_On(RK_T_LOT) && RK_g_lots > 0)
+   {
+      double rp = (RK_g_eq > 0) ? 100.0 * RK_g_riskLots / RK_g_eq : 0.0;
+      string s = "  LOT " + RK_LotStr(RK_g_lots) + " | risk " + RK_Money(RK_g_riskLots) + StringFormat(" (%.2f%%) | SL %.0f pts", rp, slPts);
+      if(RK_g_minOver) s += " | MIN LOT > RISK";
+      RK_Txt(t1, bid, s, RK_g_minOver ? RK_InpBearColor : RK_InpLotColor, 8, ANCHOR_LEFT);
+   }
+}
+
+// coloured status banner at the bottom centre of the chart
+void RK_DrawGuard()
+{
+   string bg = RK_PFX + "G_bg", tx = RK_PFX + "G_tx";
+   if(!RK_On(RK_T_GUARD) || RK_g_total < 50)
+   {
+      ObjectDelete(0, bg);
+      ObjectDelete(0, tx);
+      return;
+   }
+   int W = 440, H = 22;
+   int cw = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0);
+   int ch = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   int x = RK_IMax(0, (cw - W) / 2), y = RK_IMax(0, ch - H - 10);
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, bg, OBJPROP_ZORDER, 90);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, H);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, RK_StatusClr(RK_g_riskStatus));
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, clrWhite);
+   if(ObjectFind(0, tx) < 0)
+   {
+      ObjectCreate(0, tx, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, tx, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, tx, OBJPROP_ANCHOR, ANCHOR_CENTER);
+      ObjectSetInteger(0, tx, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, tx, OBJPROP_HIDDEN, true);
+      ObjectSetInteger(0, tx, OBJPROP_ZORDER, 91);
+      ObjectSetString(0, tx, OBJPROP_FONT, "Arial Bold");
+   }
+   string s = "DAILY GUARD: " + RK_StatusTxt(RK_g_riskStatus) +
+              StringFormat("  |  today %+.2f%% (limit -%.1f%%)  |  DD %.2f%% (max %.1f%%)", RK_g_dayPct, RK_InpDailyLossPct, RK_g_ddPct, RK_InpMaxDrawdownPct);
+   ObjectSetInteger(0, tx, OBJPROP_XDISTANCE, x + W / 2);
+   ObjectSetInteger(0, tx, OBJPROP_YDISTANCE, y + H / 2);
+   ObjectSetInteger(0, tx, OBJPROP_FONTSIZE, 9);
+   ObjectSetInteger(0, tx, OBJPROP_COLOR, clrWhite);
+   ObjectSetString(0, tx, OBJPROP_TEXT, s);
+}
+
+void RK_DrawAll()
+{
+   RK_DrawPlans();
+   RK_DrawGuard();
+   ObjectsDeleteAll(0, RK_PFX + "D_");
+   RK_g_prevRows = 0;
+   ObjectsDeleteAll(0, RK_PFX + "B_");
+   RK_DrawButtons();
+}
+
+//==================================================================
+// BUTTONS / PANEL
+//==================================================================
+string RK_GVName(int i) { return RK_PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+void RK_LoadStates() { for(int i = 0; i < RK_NB; i++) { string n = RK_GVName(i); RK_g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : (i != RK_T_BUY && i != RK_T_SELL); } }
+void RK_SaveStates() { for(int i = 0; i < RK_NB; i++) GlobalVariableSet(RK_GVName(i), RK_g_on[i] ? 1.0 : 0.0); }
+int  RK_PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS, 0) - RK_InpPanelW - 10; }
+
+void RK_DrawButtons()
+{
+   int h = 18, gap = 2;
+   int cols = RK_InpPanelRight ? RK_IMax(1, RK_InpBtnCols) : RK_NB;
+   int bw = RK_InpPanelRight ? (RK_InpPanelW - gap * (cols - 1)) / cols : 90;
+   int x0 = RK_InpPanelRight ? RK_PanelX() : RK_InpBtnX;
+   int y0 = RK_InpPanelRight ? RK_InpPanelY : RK_InpBtnY;
+   for(int i = 0; i < RK_NB; i++)
+   {
+      string n = RK_PFX + "B_" + IntegerToString(i);
+      if(!RK_BtnShown(i)) { ObjectDelete(0, n); continue; }
+      if(ObjectFind(0, n) < 0)
+      {
+         ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
+         ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
+      }
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + (i % cols) * (bw + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + (i / cols) * (h + gap));
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
+      ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+      ObjectSetString(0, n, OBJPROP_TEXT, RK_g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, RK_g_btnTip[i]);
+      ObjectSetInteger(0, n, OBJPROP_BGCOLOR, RK_g_on[i] ? C'25,70,120' : C'45,45,55');
+      ObjectSetInteger(0, n, OBJPROP_COLOR, RK_g_on[i] ? clrWhite : C'140,140,150');
+      ObjectSetInteger(0, n, OBJPROP_STATE, false);
+   }
+}
+
+void RK_AddRow(string k, string v, color c, int t)
+{
+   ArrayResize(RK_g_dk, RK_g_dn + 1); ArrayResize(RK_g_dv, RK_g_dn + 1); ArrayResize(RK_g_dc, RK_g_dn + 1); ArrayResize(RK_g_dt, RK_g_dn + 1);
+   RK_g_dk[RK_g_dn] = k; RK_g_dv[RK_g_dn] = v; RK_g_dc[RK_g_dn] = c; RK_g_dt[RK_g_dn] = t; RK_g_dn++;
+}
+
+void RK_WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < RK_g_dn; i++)
+   {
+      string key = RK_g_dk[i], val = RK_g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (RK_g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = RK_g_dc[i]; t[n] = RK_g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(RK_g_dk, n); ArrayResize(RK_g_dv, n); ArrayResize(RK_g_dc, n); ArrayResize(RK_g_dt, n);
+   for(int i = 0; i < n; i++) { RK_g_dk[i] = k[i]; RK_g_dv[i] = v[i]; RK_g_dc[i] = c[i]; RK_g_dt[i] = t[i]; }
+   RK_g_dn = n;
+}
+
+void RK_Lbl(string n, int x, int y, string txt, color c, int sz)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, n, OBJPROP_FONT, "Consolas");
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetString(0, n, OBJPROP_TEXT, txt == "" ? " " : txt);
+}
+
+void RK_DrawPanel(double px)
+{
+   if(!RK_On(RK_T_PANEL) || RK_g_total < 50 || !RK_BtnShown(0))
+   {
+      ObjectsDeleteAll(0, RK_PFX + "D_");
+      RK_g_prevRows = 0;
+      return;
+   }
+   RK_g_dn = 0;
+   color txt = C'200,205,215', acc = clrGold;
+   RK_AddRow("RISK MANAGER - PROP DESK RULES", "", acc, 1);
+   RK_AddRow("STATUS", RK_StatusTxt(RK_g_riskStatus), RK_g_riskStatus == 0 ? RK_InpBullColor : (RK_g_riskStatus == 1 ? clrOrange : RK_InpBearColor), 0);
+   RK_AddRow("Why", RK_g_statusWhy, txt, 0);
+
+   RK_AddRow("ACCOUNT", "", acc, 2);
+   RK_AddRow("Balance", RK_Money(RK_g_bal), txt, 0);
+   RK_AddRow("Equity", RK_Money(RK_g_eq) + "  open " + RK_SMoney(RK_g_eq - RK_g_bal), RK_g_eq >= RK_g_bal ? txt : RK_InpBearColor, 0);
+
+   RK_AddRow("POSITION SIZE", "", acc, 2);
+   double slPts = (_Point > 0) ? RK_g_slDist / _Point : 0.0;
+   double slAtr = (RK_g_atr > 0) ? RK_g_slDist / RK_g_atr : 0.0;
+   double rp = (RK_g_eq > 0) ? 100.0 * RK_g_riskLots / RK_g_eq : 0.0;
+   RK_AddRow("Risk / trade", StringFormat("%.2f%% = ", RK_InpRiskPct) + RK_Money(RK_g_riskMoney), txt, 0);
+   RK_AddRow("ATR(" + IntegerToString(RK_InpATRPeriod) + ")", RK_Px(RK_g_atr) + StringFormat(" = %.0f pts", (_Point > 0) ? RK_g_atr / _Point : 0.0), txt, 0);
+   if(RK_g_slDist > 0)
+   {
+      RK_AddRow("Stop loss", StringFormat("%.0f pts = %.2f ATR", slPts, slAtr) + (RK_InpSLPoints > 0 ? " (fixed)" : ""), txt, 0);
+      RK_AddRow("Lot size", RK_LotStr(RK_g_lots) + " lots" + (RK_g_minOver ? "  MIN LOT > RISK" : StringFormat("  (exact %.3f)", RK_g_rawLots)),
+             RK_g_minOver ? RK_InpBearColor : acc, 0);
+      RK_AddRow("Real risk", RK_Money(RK_g_riskLots) + StringFormat(" = %.2f%% of equity", rp), rp > RK_InpRiskPct * 1.01 ? RK_InpBearColor : txt, 0);
+      RK_AddRow("Take profit", StringFormat("%.0f pts = %.1fR  +", slPts * RK_InpRR, RK_InpRR) + RK_Money(RK_g_rewardLots), RK_InpBullColor, 0);
+      RK_AddRow("Stop buy / sell", RK_Px(px - RK_g_slDist) + " / " + RK_Px(px + RK_g_slDist), txt, 0);
+      RK_AddRow("Spread", StringFormat("%.0f pts = %.1f%% of stop", RK_g_spreadPts, RK_g_spreadPct) + (RK_g_spreadPct > 10.0 ? "  HIGH" : ""),
+             RK_g_spreadPct > 10.0 ? clrOrange : txt, 0);
+   }
+   else RK_AddRow("Stop loss", "waiting for ATR / tick data...", clrSilver, 0);
+
+   RK_AddRow(StringFormat("EDGE (win %.0f%% of %d, RR %.1f)", RK_InpWinRate, RK_InpTrades, RK_InpRR), "", acc, 2);
+   RK_AddRow("Win rate low", StringFormat("%.1f%% (Wilson 95%% bound)", 100.0 * RK_g_pL), txt, 0);
+   RK_AddRow("Costs", StringFormat("%.3f R (spread + commission)", RK_g_cost), RK_g_cost > 0.10 ? clrOrange : txt, 0);
+   RK_AddRow("Expectancy", StringFormat("%+.2f R per trade", RK_g_exp), RK_g_exp > 0 ? RK_InpBullColor : RK_InpBearColor, 0);
+   RK_AddRow("Breakeven win%", StringFormat("%.1f%% = (1+c)/(RR+1)", RK_g_beWin), 100.0 * RK_g_pL > RK_g_beWin ? txt : RK_InpBearColor, 0);
+   if(RK_g_kelly > 0 && RK_g_exp > 0)
+   {
+      RK_AddRow("Kelly ceiling", StringFormat("%.1f%%  1/4 Kelly %.2f%%", 100.0 * RK_g_kelly, RK_g_qKelly), txt, 0);
+      RK_AddRow("Suggested risk", StringFormat("%.2f%% per trade", RK_g_sugRisk) + (RK_g_qKelly > RK_InpRiskPct ? " (capped)" : ""), RK_InpBullColor, 0);
+   }
+   else
+   {
+      RK_AddRow("Kelly ceiling", StringFormat("%.1f%% - no edge", 100.0 * RK_g_kelly), RK_InpBearColor, 0);
+      RK_AddRow("Suggested risk", "0% - do not trade this edge", RK_InpBearColor, 0);
+   }
+   RK_AddRow("Rule", "Risk 0.25-1% per trade; size from SL distance; never above 1/4 Kelly", clrDimGray, 0);
+   RK_AddRow("Risk of ruin", StringFormat("~%.1f%% to lose %.0f%% (approx)", RK_g_ror, RK_InpMaxDrawdownPct),
+          RK_g_ror >= 10.0 ? RK_InpBearColor : (RK_g_ror >= 1.0 ? clrOrange : txt), 0);
+
+   RK_AddRow("DAILY GUARD", "", acc, 2);
+   int losses = (RK_g_riskMoney > 0) ? (int)MathFloor(RK_g_room / RK_g_riskMoney) : 0;
+   RK_AddRow("Day start equity", RK_Money(RK_g_dayEq), txt, 0);
+   RK_AddRow("Today P/L", StringFormat("%+.2f%%  ", RK_g_dayPct) + RK_SMoney(RK_g_dayPL), RK_g_dayPL >= 0 ? RK_InpBullColor : RK_InpBearColor, 0);
+   RK_AddRow("Daily limit", StringFormat("-%.1f%% of ", RK_InpDailyLossPct) + (RK_InpInitBalance > 0 ? "initial balance" : "day start equity"), txt, 0);
+   RK_AddRow("Equity floor", RK_Money(RK_g_floor) + StringFormat("  used %.0f%%", RK_g_dayUsed), RK_UseClr(RK_g_dayUsed), 0);
+   RK_AddRow("Drawdown", StringFormat("%.2f%% (max %.1f%%) used %.0f%%", RK_g_ddPct, RK_InpMaxDrawdownPct, RK_g_ddUsed), RK_UseClr(RK_g_ddUsed), 0);
+   RK_AddRow("Peak equity", RK_Money(RK_g_peakEq), txt, 0);
+   RK_AddRow("Buffer", RK_Money(RK_g_room) + StringFormat(" = %d losses left", losses), losses >= 2 ? txt : (losses == 1 ? clrOrange : RK_InpBearColor), 0);
+
+   int cols = RK_IMax(1, RK_InpBtnCols);
+   int rows = RK_InpPanelRight ? (RK_NB + cols - 1) / cols : 1;
+   int rh = RK_InpFontSize + 7, W = RK_InpPanelRight ? RK_InpPanelW : 380;
+   int x = RK_InpPanelRight ? RK_PanelX() : RK_InpBtnX;
+   int y = (RK_InpPanelRight ? RK_InpPanelY : RK_InpBtnY) + rows * 20 + 4;
+   int vx = 122;
+   RK_WrapRows((int)((W - vx - 8) / (RK_InpFontSize * 0.75)));
+   string bg = RK_PFX + "D_bg";
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, RK_g_dn * rh + 12);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,20,28');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'70,80,100');
+   for(int i = 0; i < RK_g_dn; i++)
+   {
+      int yy = y + 6 + i * rh;
+      string kn = RK_PFX + "D_k" + IntegerToString(i), vn = RK_PFX + "D_v" + IntegerToString(i);
+      if(RK_g_dt[i] == 1)      { RK_Lbl(kn, x + 10, yy, RK_g_dk[i], RK_g_dc[i], RK_InpFontSize + 1); RK_Lbl(vn, x + 10, yy, " ", txt, RK_InpFontSize); }
+      else if(RK_g_dt[i] == 2) { RK_Lbl(kn, x + 8, yy + 2, "-- " + RK_g_dk[i] + " --", RK_g_dc[i], RK_InpFontSize); RK_Lbl(vn, x + 10, yy, " ", txt, RK_InpFontSize); }
+      else                  { RK_Lbl(kn, x + 10, yy, RK_g_dk[i], C'140,150,170', RK_InpFontSize); RK_Lbl(vn, x + vx, yy, RK_g_dv[i], RK_g_dc[i], RK_InpFontSize); }
+   }
+   for(int i = RK_g_dn; i < RK_g_prevRows; i++)
+   {
+      ObjectDelete(0, RK_PFX + "D_k" + IntegerToString(i));
+      ObjectDelete(0, RK_PFX + "D_v" + IntegerToString(i));
+   }
+   RK_g_prevRows = RK_g_dn;
+}
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int RK_OnInit()
+{
+   SetIndexBuffer(RK_BUF0 + 0, RK_g_buf, INDICATOR_DATA);
+   PlotIndexSetDouble(RK_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   RK_LoadStates();
+   RK_DrawButtons();
+   EventSetTimer(5);
+   IndicatorSetString(INDICATOR_SHORTNAME, "Risk Manager");
+   IndicatorSetInteger(INDICATOR_DIGITS, 2);
+   return(INIT_SUCCEEDED);
+}
+
+void RK_OnDeinit(const int reason)
+{
+   EventKillTimer();
+   ObjectsDeleteAll(0, RK_PFX);
+   ChartRedraw();
+}
+
+void RK_OnTimer()
+{
+   if(RK_g_total < 50) return;
+   RK_ComputeRisk();
+   RK_DrawPlans();
+   RK_DrawGuard();
+   RK_DrawPanel(RK_g_c[RK_g_total - 1]);
+   ChartRedraw();
+}
+
+void RK_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_CHART_CHANGE && RK_g_total > 50) { RK_DrawButtons(); RK_DrawGuard(); RK_DrawPanel(RK_g_c[RK_g_total - 1]); ChartRedraw(); return; }
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+   string bp = RK_PFX + "B_";
+   if(StringFind(sparam, bp) != 0) return;
+   int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
+   if(i < 0 || i >= RK_NB) return;
+   RK_g_on[i] = !RK_g_on[i];
+   if(i == RK_T_BUY && RK_g_on[i])  RK_g_on[RK_T_SELL] = false;     // one plan at a time
+   if(i == RK_T_SELL && RK_g_on[i]) RK_g_on[RK_T_BUY] = false;
+   RK_SaveStates();
+   RK_DrawButtons();
+   if(RK_g_total > 50) { RK_ComputeRisk(); RK_DrawAll(); RK_DrawPanel(RK_g_c[RK_g_total - 1]); }
+   ChartRedraw();
+}
+
+int RK_OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < 60) return(0);
+   if(prev_calculated <= 0) ArrayInitialize(RK_g_buf, EMPTY_VALUE);
+   else for(int i = RK_IMax(0, prev_calculated - 1); i < rates_total - 1; i++) RK_g_buf[i] = EMPTY_VALUE;
+   if(time[rates_total - 1] != RK_g_lastBar || prev_calculated == 0 || RK_g_total != rates_total)
+   {
+      RK_g_lastBar = time[rates_total - 1];
+      RK_g_total = rates_total;
+      ArrayCopy(RK_g_h, high); ArrayCopy(RK_g_l, low);
+      ArrayCopy(RK_g_c, close); ArrayCopy(RK_g_t, time);
+      RK_Compute();
+      RK_DrawAll();
+   }
+   else
+   {
+      RK_g_c[rates_total - 1] = close[rates_total - 1];
+      RK_ComputeRisk();
+      // keep the BUY / SELL plan and the lot label at the live price
+      if((RK_On(RK_T_BUY) || RK_On(RK_T_SELL) || RK_On(RK_T_LOT)) && RK_g_slDist > 0 && MathAbs(close[rates_total - 1] - RK_g_planPx) >= 0.05 * RK_g_slDist)
+         RK_DrawPlans();
+      RK_DrawGuard();
+   }
+   RK_g_buf[rates_total - 1] = (RK_g_lots > 0) ? RK_g_lots : EMPTY_VALUE;
+   RK_DrawButtons();
+   RK_DrawPanel(close[rates_total - 1]);
    ChartRedraw();
    return(rates_total);
 }

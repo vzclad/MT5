@@ -31,10 +31,13 @@ input double InpSLATR          = 1.5;    // Stop distance = x ATR
 input int    InpSLPoints       = 0;      // Fixed stop in points (> 0 overrides the ATR stop)
 input double InpRR             = 2.0;    // Reward : risk (TP = RR x stop)
 input double InpWinRate        = 50.0;   // Win rate % (expectancy / Kelly; paste the suite's measured rate)
+input int    InpTrades         = 50;     // Trades behind that win rate (Wilson lower bound)
+input double InpCommission     = 0.0;    // Commission per lot, round turn (account currency)
 input int    InpATRPeriod      = 14;     // ATR period (chart timeframe)
 
 input group "=== Prop-firm guard ==="
-input double InpDailyLossPct   = 4.0;    // Daily loss limit (% of start-of-day equity)
+input double InpInitBalance    = 0.0;    // Initial account balance (0 = use start-of-day equity)
+input double InpDailyLossPct   = 4.0;    // Daily loss limit (% of initial balance, on equity)
 input double InpMaxDrawdownPct = 8.0;    // Max drawdown (% from peak equity)
 
 input group "=== Plan / Panel ==="
@@ -98,10 +101,11 @@ int    g_volDig = 2;
 bool   g_minOver = false;
 double g_spreadPts = 0, g_spreadPct = 0;
 // edge
-double g_exp = 0, g_kelly = 0, g_qKelly = 0, g_sugRisk = 0, g_ror = 0, g_beWin = 0;
+double g_exp = 0, g_kelly = 0, g_qKelly = 0, g_sugRisk = 0, g_ror = 0, g_beWin = 0, g_pL = 0, g_cost = 0;
+double g_floor = 0;
 // daily guard
 double g_dayEq = 0, g_peakEq = 0, g_dayPL = 0, g_dayPct = 0, g_ddPct = 0, g_dayUsed = 0, g_ddUsed = 0, g_room = 0;
-int    g_status = 0;
+int    g_riskStatus = 0;
 string g_statusWhy = "";
 // suite interface (tool, not a signal)
 int    g_vote = 0;
@@ -200,7 +204,7 @@ void ComputeGuard()
 {
    g_bal = AccountInfoDouble(ACCOUNT_BALANCE);
    g_eq  = AccountInfoDouble(ACCOUNT_EQUITY);
-   g_status = 0;
+   g_riskStatus = 0;
    g_statusWhy = "no account data";
    if(g_eq <= 0) return;
    MqlDateTime d;
@@ -216,30 +220,38 @@ void ComputeGuard()
    g_dayPL  = g_eq - g_dayEq;
    g_dayPct = 100.0 * g_dayPL / g_dayEq;
    g_ddPct  = (g_peakEq > 0) ? 100.0 * (g_peakEq - g_eq) / g_peakEq : 0.0;
-   g_dayUsed = (InpDailyLossPct > 0) ? 100.0 * MathMax(0.0, -g_dayPct) / InpDailyLossPct : 0.0;
+   // prop-firm daily floor on EQUITY (floating P/L included): start-of-day equity - DailyLoss% of the initial balance
+   double base   = (InpInitBalance > 0) ? InpInitBalance : g_dayEq;
+   double dayLim = base * InpDailyLossPct / 100.0;
+   g_floor = g_dayEq - dayLim;
+   g_dayUsed = (dayLim > 0) ? 100.0 * MathMax(0.0, -g_dayPL) / dayLim : 0.0;
    g_ddUsed  = (InpMaxDrawdownPct > 0) ? 100.0 * g_ddPct / InpMaxDrawdownPct : 0.0;
    double u = MathMax(g_dayUsed, g_ddUsed);
-   g_status = (u >= 100.0) ? 2 : (u > 50.0 ? 1 : 0);
+   g_riskStatus = (u >= 100.0) ? 2 : (u > 50.0 ? 1 : 0);
    g_statusWhy = StringFormat("daily %.0f%% / DD %.0f%% of limit used", g_dayUsed, g_ddUsed);
-   // money that can still be lost before the first limit is hit
-   double dayRoom = g_dayEq * InpDailyLossPct / 100.0 + g_dayPL;
+   // buffer = money that can still be lost before the first limit is hit
+   double dayRoom = g_eq - g_floor;
    double ddRoom  = g_peakEq * InpMaxDrawdownPct / 100.0 - (g_peakEq - g_eq);
    g_room = MathMax(0.0, MathMin(dayRoom, ddRoom));
 }
 
-// expectancy, Kelly and a risk-of-ruin hint from the win rate and RR
+// Wilson LOWER bound (95%) of the win rate, costs in R, expectancy, Kelly ceiling, risk-of-ruin hint
 void ComputeEdge()
 {
    double p  = MathMax(0.0, MathMin(1.0, InpWinRate / 100.0));
    double rr = MathMax(0.01, InpRR);
-   g_exp    = p * rr - (1.0 - p);
-   g_kelly  = p - (1.0 - p) / rr;
+   double n  = (double)IMax(1, InpTrades), z = 1.96;
+   g_pL = (p + z * z / (2.0 * n) - z * MathSqrt(p * (1.0 - p) / n + z * z / (4.0 * n * n))) / (1.0 + z * z / n);
+   g_pL = MathMax(0.0, MathMin(1.0, g_pL));
+   g_exp    = g_pL * rr - (1.0 - g_pL) - g_cost;
+   g_kelly  = g_pL - (1.0 - g_pL) / rr;
    g_qKelly = (g_kelly > 0) ? 100.0 * g_kelly / 4.0 : 0.0;
-   g_sugRisk = MathMin(g_qKelly, InpRiskPct);
-   g_beWin  = 100.0 / (1.0 + rr);
+   g_sugRisk = (g_exp > 0) ? MathMin(g_qKelly, InpRiskPct) : 0.0;
+   g_beWin  = 100.0 * (1.0 + g_cost) / (rr + 1.0);
    // diffusion approximation: P(ever losing C risk units) = exp(-2 * mu * C / var)
    double units = (InpRiskPct > 0) ? InpMaxDrawdownPct / InpRiskPct : 0.0;
-   double var   = p * rr * rr + (1.0 - p) - g_exp * g_exp;
+   double mg    = g_exp + g_cost;
+   double var   = g_pL * rr * rr + (1.0 - g_pL) - mg * mg;
    if(g_exp <= 0)    g_ror = 100.0;
    else if(var <= 0) g_ror = 0.0;
    else              g_ror = 100.0 * MathExp(-2.0 * g_exp * units / var);
@@ -255,7 +267,14 @@ void ComputeRisk()
    if(g_slDist < 0) g_slDist = 0;
    double ts = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE);
    double tv = SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_VALUE);
-   g_perLot = (ts > 0 && g_slDist > 0) ? g_slDist / ts * tv : 0.0;
+   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
+   // loss of 1 lot over the stop: terminal profit calculator, fallback distance / tick size * tick value
+   g_perLot = 0.0;
+   double pl = 0.0;
+   if(g_slDist > 0 && bid - g_slDist > 0 && OrderCalcProfit(ORDER_TYPE_BUY, _Symbol, 1.0, bid, bid - g_slDist, pl) && pl < 0)
+      g_perLot = -pl;
+   else if(ts > 0 && g_slDist > 0)
+      g_perLot = g_slDist / ts * tv;
    double step = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_STEP);
    double vmin = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MIN);
    double vmax = SymbolInfoDouble(_Symbol, SYMBOL_VOLUME_MAX);
@@ -268,11 +287,12 @@ void ComputeRisk()
    g_lots = NormalizeDouble(lots, g_volDig);
    g_riskLots   = g_lots * g_perLot;
    g_rewardLots = g_riskLots * InpRR;
-   double bid = SymbolInfoDouble(_Symbol, SYMBOL_BID), ask = SymbolInfoDouble(_Symbol, SYMBOL_ASK);
    double sp = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
    if(sp <= 0 && ask > bid && bid > 0) sp = ask - bid;
    g_spreadPts = (_Point > 0) ? sp / _Point : 0.0;
    g_spreadPct = (g_slDist > 0) ? 100.0 * sp / g_slDist : 0.0;
+   // round-trip cost in R: (spread + commission per lot) / stop distance
+   g_cost = (g_perLot > 0) ? g_spreadPct / 100.0 + MathMax(0.0, InpCommission) / g_perLot : 0.0;
    ComputeEdge();
    g_vote = 0;
    g_voteWhy = "risk tool";
@@ -352,7 +372,7 @@ void DrawGuard()
    ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
    ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
    ObjectSetInteger(0, bg, OBJPROP_YSIZE, H);
-   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, StatusClr(g_status));
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, StatusClr(g_riskStatus));
    ObjectSetInteger(0, bg, OBJPROP_COLOR, clrWhite);
    if(ObjectFind(0, tx) < 0)
    {
@@ -364,7 +384,7 @@ void DrawGuard()
       ObjectSetInteger(0, tx, OBJPROP_ZORDER, 91);
       ObjectSetString(0, tx, OBJPROP_FONT, "Arial Bold");
    }
-   string s = "DAILY GUARD: " + StatusTxt(g_status) +
+   string s = "DAILY GUARD: " + StatusTxt(g_riskStatus) +
               StringFormat("  |  today %+.2f%% (limit -%.1f%%)  |  DD %.2f%% (max %.1f%%)", g_dayPct, InpDailyLossPct, g_ddPct, InpMaxDrawdownPct);
    ObjectSetInteger(0, tx, OBJPROP_XDISTANCE, x + W / 2);
    ObjectSetInteger(0, tx, OBJPROP_YDISTANCE, y + H / 2);
@@ -489,7 +509,7 @@ void DrawPanel(double px)
    g_dn = 0;
    color txt = C'200,205,215', acc = clrGold;
    AddRow("RISK MANAGER - PROP DESK RULES", "", acc, 1);
-   AddRow("STATUS", StatusTxt(g_status), g_status == 0 ? InpBullColor : (g_status == 1 ? clrOrange : InpBearColor), 0);
+   AddRow("STATUS", StatusTxt(g_riskStatus), g_riskStatus == 0 ? InpBullColor : (g_riskStatus == 1 ? clrOrange : InpBearColor), 0);
    AddRow("Why", g_statusWhy, txt, 0);
 
    AddRow("ACCOUNT", "", acc, 2);
@@ -515,19 +535,22 @@ void DrawPanel(double px)
    }
    else AddRow("Stop loss", "waiting for ATR / tick data...", clrSilver, 0);
 
-   AddRow(StringFormat("EDGE (win %.0f%%, RR %.1f)", InpWinRate, InpRR), "", acc, 2);
+   AddRow(StringFormat("EDGE (win %.0f%% of %d, RR %.1f)", InpWinRate, InpTrades, InpRR), "", acc, 2);
+   AddRow("Win rate low", StringFormat("%.1f%% (Wilson 95%% bound)", 100.0 * g_pL), txt, 0);
+   AddRow("Costs", StringFormat("%.3f R (spread + commission)", g_cost), g_cost > 0.10 ? clrOrange : txt, 0);
    AddRow("Expectancy", StringFormat("%+.2f R per trade", g_exp), g_exp > 0 ? InpBullColor : InpBearColor, 0);
-   AddRow("Breakeven win%", StringFormat("%.1f%% at RR %.1f", g_beWin, InpRR), txt, 0);
-   if(g_kelly > 0)
+   AddRow("Breakeven win%", StringFormat("%.1f%% = (1+c)/(RR+1)", g_beWin), 100.0 * g_pL > g_beWin ? txt : InpBearColor, 0);
+   if(g_kelly > 0 && g_exp > 0)
    {
-      AddRow("Kelly", StringFormat("%.1f%%  1/4 Kelly %.2f%%", 100.0 * g_kelly, g_qKelly), txt, 0);
+      AddRow("Kelly ceiling", StringFormat("%.1f%%  1/4 Kelly %.2f%%", 100.0 * g_kelly, g_qKelly), txt, 0);
       AddRow("Suggested risk", StringFormat("%.2f%% per trade", g_sugRisk) + (g_qKelly > InpRiskPct ? " (capped)" : ""), InpBullColor, 0);
    }
    else
    {
-      AddRow("Kelly", StringFormat("%.1f%% - no edge", 100.0 * g_kelly), InpBearColor, 0);
+      AddRow("Kelly ceiling", StringFormat("%.1f%% - no edge", 100.0 * g_kelly), InpBearColor, 0);
       AddRow("Suggested risk", "0% - do not trade this edge", InpBearColor, 0);
    }
+   AddRow("Rule", "Risk 0.25-1% per trade; size from SL distance; never above 1/4 Kelly", clrDimGray, 0);
    AddRow("Risk of ruin", StringFormat("~%.1f%% to lose %.0f%% (approx)", g_ror, InpMaxDrawdownPct),
           g_ror >= 10.0 ? InpBearColor : (g_ror >= 1.0 ? clrOrange : txt), 0);
 
@@ -535,10 +558,11 @@ void DrawPanel(double px)
    int losses = (g_riskMoney > 0) ? (int)MathFloor(g_room / g_riskMoney) : 0;
    AddRow("Day start equity", Money(g_dayEq), txt, 0);
    AddRow("Today P/L", StringFormat("%+.2f%%  ", g_dayPct) + SMoney(g_dayPL), g_dayPL >= 0 ? InpBullColor : InpBearColor, 0);
-   AddRow("Daily limit", StringFormat("-%.1f%%  used %.0f%%", InpDailyLossPct, g_dayUsed), UseClr(g_dayUsed), 0);
+   AddRow("Daily limit", StringFormat("-%.1f%% of ", InpDailyLossPct) + (InpInitBalance > 0 ? "initial balance" : "day start equity"), txt, 0);
+   AddRow("Equity floor", Money(g_floor) + StringFormat("  used %.0f%%", g_dayUsed), UseClr(g_dayUsed), 0);
    AddRow("Drawdown", StringFormat("%.2f%% (max %.1f%%) used %.0f%%", g_ddPct, InpMaxDrawdownPct, g_ddUsed), UseClr(g_ddUsed), 0);
    AddRow("Peak equity", Money(g_peakEq), txt, 0);
-   AddRow("Room to limit", Money(g_room) + StringFormat(" = %d full losses", losses), losses >= 2 ? txt : (losses == 1 ? clrOrange : InpBearColor), 0);
+   AddRow("Buffer", Money(g_room) + StringFormat(" = %d losses left", losses), losses >= 2 ? txt : (losses == 1 ? clrOrange : InpBearColor), 0);
 
    int cols = IMax(1, InpBtnCols);
    int rows = InpPanelRight ? (NB + cols - 1) / cols : 1;

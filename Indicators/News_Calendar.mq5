@@ -34,7 +34,9 @@ input string     InpCurrencies    = "";        // Currencies, comma separated (e
 input ENUM_NWIMP InpMinImportance = NWI_HIGH;  // Minimum importance shown
 input int        InpHoursAhead    = 24;        // Hours ahead (upcoming events)
 input int        InpHoursBack     = 6;         // Hours back (released events in the panel)
-input int        InpBlackoutMin   = 15;        // Blackout +/- minutes around high-impact events
+input int        InpBlackoutPre   = 30;        // Blackout starts N minutes BEFORE a high-impact event
+input int        InpBlackoutMin   = 15;        // Blackout lasts N minutes AFTER a high-impact event
+input int        InpBlackoutCB    = 90;        // ... after FOMC / rate decisions (minutes)
 input int        InpDays          = 3;         // Days of past event lines / surprises to draw
 
 input group "=== Panel ==="
@@ -67,6 +69,10 @@ input color  InpBlackoutColor   = C'70,25,30';
 #define VOTE_HOURS 4
 #define MAX_UP     6
 #define MAX_REL    4
+#define ST_CLEAR   0
+#define ST_PRE     1
+#define ST_LIVE    2
+#define ST_POST    3
 
 string g_btnTxt[NB] = {"UPCOMING","EVENT LINES","BLACKOUT","SURPRISE","PANEL"};
 string g_btnTip[NB] = {
@@ -102,6 +108,11 @@ struct SNewsItem
    int      impact;   // +1 positive, -1 negative, 0 n/a (for the event's currency)
    int      dig;      // display digits
    string   unit;     // "K", "M", "%" ...
+   ulong    eid;      // calendar event id
+   bool     cb;       // FOMC / rate decision: long post-event blackout
+   bool     nodir;    // FOMC / rate decision / speech: blackout only, never a directional vote
+   double   zs;       // surprise z = (A - F) / stdev of the last 12 (A - F)
+   bool     zok;      // zs computed
 };
 
 double    g_buf[];
@@ -121,7 +132,9 @@ bool      g_tester = false;
 bool      g_loadOk = false;
 int       g_err = 0;
 
-bool      g_black = false;
+bool      g_blackout = false;   // true while inside a blackout window (PRE or LIVE)
+int       g_state = ST_CLEAR;
+double    g_score = 0;
 string    g_blackTxt = "";
 int       g_vote = 0;
 string    g_voteWhy = "";
@@ -141,6 +154,8 @@ string DirStr(int d)      { return d > 0 ? "BULLISH " + g_symUp : (d < 0 ? "BEAR
 color  DirClr(int d)      { return d > 0 ? InpBullColor : (d < 0 ? InpBearColor : clrSilver); }
 color  ImpClr(int imp)    { return imp >= 3 ? InpHighColor : (imp == 2 ? InpModColor : InpLowColor); }
 string ImpStr(int imp)    { return imp >= 3 ? "HIGH" : (imp == 2 ? "MED" : "LOW"); }
+string StateStr(int st)   { return st == ST_PRE ? "PRE - blackout" : (st == ST_LIVE ? "LIVE - blackout" : (st == ST_POST ? "POST - surprise vote" : "CLEAR")); }
+int    AfterMin(int i)    { return g_ev[i].cb ? InpBlackoutCB : InpBlackoutMin; }
 
 string Dur(long s)
 {
@@ -292,6 +307,34 @@ void ParseCurrencies()
    }
 }
 
+// surprise z = (A - F) / stdev of this event's last 12 (A - F); too little history: any non-zero surprise = 1
+double SurpriseZ(ulong eid, datetime tm, double s)
+{
+   if(s == 0) return 0;
+   MqlCalendarValue h[];
+   double d[];
+   int m = 0;
+   if(CalendarValueHistoryByEvent(eid, h, tm - (datetime)(5 * 365 * 86400), tm - 60))
+   {
+      int n = ArraySize(h);
+      for(int i = n - 1; i >= 0 && m < 12; i--)
+      {
+         if(h[i].actual_value == LONG_MIN || h[i].forecast_value == LONG_MIN) continue;
+         ArrayResize(d, m + 1);
+         d[m] = (double)(h[i].actual_value - h[i].forecast_value) / 1000000.0;
+         m++;
+      }
+   }
+   if(m < 4) return s > 0 ? 1.0 : -1.0;
+   double mean = 0, var = 0;
+   for(int i = 0; i < m; i++) mean += d[i];
+   mean /= m;
+   for(int i = 0; i < m; i++) var += (d[i] - mean) * (d[i] - mean);
+   double sd = MathSqrt(var / (m - 1));
+   if(sd <= 0) return s > 0 ? 1.0 : -1.0;
+   return s / sd;
+}
+
 void LoadNews()
 {
    g_nev = 0;
@@ -342,6 +385,17 @@ void LoadNews()
          if(dg < 0) dg = 0;
          g_ev[k].dig  = dg;
          g_ev[k].unit = UnitStr(ev);
+         g_ev[k].eid  = vals[i].event_id;
+         string up = ev.name;
+         StringToUpper(up);
+         bool rate = (StringFind(up, "FOMC") >= 0 || StringFind(up, "INTEREST RATE") >= 0 || StringFind(up, "RATE DECISION") >= 0
+                      || StringFind(up, "MONETARY POLICY") >= 0 || StringFind(up, "CASH RATE") >= 0);
+         bool talk = (StringFind(up, "SPEECH") >= 0 || StringFind(up, "SPEAKS") >= 0 || StringFind(up, "TESTIMONY") >= 0
+                      || StringFind(up, "PRESS CONFERENCE") >= 0 || StringFind(up, "MINUTES") >= 0);
+         g_ev[k].cb    = rate;
+         g_ev[k].nodir = rate || talk;
+         g_ev[k].zs    = 0;
+         g_ev[k].zok   = false;
          g_nev++;
       }
    }
@@ -358,45 +412,71 @@ void LoadNews()
       }
       g_ev[j + 1] = tmp;
    }
+   // surprise z only for released high-impact events inside the vote window
+   datetime zlim = g_now - (datetime)(VOTE_HOURS * 3600);
+   for(int i = 0; i < g_nev; i++)
+   {
+      if(g_ev[i].imp < 3 || !g_ev[i].hasA || !g_ev[i].hasF || g_ev[i].tm > g_now || g_ev[i].tm < zlim) continue;
+      g_ev[i].zs  = SurpriseZ(g_ev[i].eid, g_ev[i].tm, g_ev[i].act - g_ev[i].fc);
+      g_ev[i].zok = true;
+   }
 }
 
 void ComputeVote()
 {
    g_vote = 0;
-   g_black = false;
+   g_blackout = false;
    g_blackTxt = "";
-   g_voteWhy = "no recent high-impact news";
+   g_state = ST_CLEAR;
+   g_score = 0;
+   g_voteWhy = "no recent high-impact surprise";
    if(g_tester) { g_voteWhy = "calendar not available in the strategy tester"; return; }
-   long win = (long)InpBlackoutMin * 60, best = 0;
-   int bi = -1;
+   // state: PRE (T-pre .. T), LIVE (T .. T+after), POST (1 h after the window), else CLEAR
+   int bi = -1, bpr = 0;
+   long best = 0;
    for(int i = 0; i < g_nev; i++)
    {
       if(g_ev[i].imp < 3 || !g_ev[i].exact) continue;
-      long d = (long)(g_ev[i].tm - g_now);
-      if(LAbs(d) > win) continue;
-      if(bi < 0 || LAbs(d) < best) { bi = i; best = LAbs(d); }
+      long d = (long)(g_now - g_ev[i].tm);
+      long after = (long)AfterMin(i) * 60;
+      int st = ST_CLEAR;
+      if(d < 0 && -d <= (long)InpBlackoutPre * 60) st = ST_PRE;
+      else if(d >= 0 && d <= after)                st = ST_LIVE;
+      else if(d > after && d <= after + 3600)      st = ST_POST;
+      if(st == ST_CLEAR) continue;
+      int pr = (st == ST_LIVE) ? 3 : (st == ST_PRE ? 2 : 1);
+      if(bi < 0 || pr > bpr || (pr == bpr && LAbs(d) < best)) { bi = i; bpr = pr; best = LAbs(d); g_state = st; }
    }
-   if(bi >= 0)
+   if(g_state == ST_PRE || g_state == ST_LIVE)
    {
       long dd = (long)(g_ev[bi].tm - g_now);
-      g_black = true;
+      g_blackout = true;
       if(dd >= 0) g_blackTxt = g_ev[bi].cur + " " + g_ev[bi].nm + " in " + IntegerToString(dd / 60) + " min";
-      else        g_blackTxt = g_ev[bi].cur + " " + g_ev[bi].nm + " " + IntegerToString((-dd) / 60) + " min ago";
+      else        g_blackTxt = g_ev[bi].cur + " " + g_ev[bi].nm + " released " + IntegerToString((-dd) / 60) + " min ago";
       g_voteWhy = "NEWS BLACKOUT: " + g_blackTxt;
       return;
    }
+   // directional vote only from meaningful surprises (|z| >= 1), sign from impact_type, 60-min half-life, max 4 h
    datetime lim = g_now - (datetime)(VOTE_HOURS * 3600);
+   double sc = 0;
+   string why = "";
    for(int i = g_nev - 1; i >= 0; i--)
    {
       if(g_ev[i].tm > g_now || g_ev[i].tm < lim) continue;
-      if(g_ev[i].imp < 3 || !g_ev[i].hasA || g_ev[i].impact == 0) continue;
+      if(g_ev[i].imp < 3 || !g_ev[i].hasA || g_ev[i].impact == 0 || g_ev[i].nodir || !g_ev[i].zok) continue;
+      if(MathAbs(g_ev[i].zs) < 1.0) continue;
       int v = SymDir(g_ev[i].cur, g_ev[i].impact);
       if(v == 0) continue;
-      g_vote = v;
-      g_voteWhy = g_ev[i].cur + " " + g_ev[i].nm + (g_ev[i].impact > 0 ? " positive" : " negative") + " for " + g_ev[i].cur
-                  + " (" + Dur((long)(g_now - g_ev[i].tm)) + " ago)";
-      return;
+      double ageMin = (double)(g_now - g_ev[i].tm) / 60.0;
+      sc += v * MathPow(0.5, ageMin / 60.0) * MathMin(MathAbs(g_ev[i].zs), 3.0);
+      if(why == "")
+         why = g_ev[i].cur + " " + g_ev[i].nm + (g_ev[i].impact > 0 ? " positive" : " negative") + " for " + g_ev[i].cur
+               + StringFormat(" (z %+.1f, ", g_ev[i].zs) + Dur((long)(g_now - g_ev[i].tm)) + " ago)";
    }
+   g_score = sc;
+   if(sc >= 0.5)       g_vote = 1;
+   else if(sc <= -0.5) g_vote = -1;
+   if(why != "") g_voteWhy = why + StringFormat(" score %+.2f", sc) + (g_vote == 0 ? " - decayed" : "");
 }
 
 void Compute()
@@ -441,8 +521,8 @@ void DrawAll()
       if(On(T_BLACK) && g_ev[i].imp >= 3 && g_ev[i].exact && g_ev[i].tm != lastBlk)
       {
          lastBlk = g_ev[i].tm;
-         datetime b1 = g_ev[i].tm - (datetime)(InpBlackoutMin * 60);
-         datetime b2 = g_ev[i].tm + (datetime)(InpBlackoutMin * 60);
+         datetime b1 = g_ev[i].tm - (datetime)(InpBlackoutPre * 60);
+         datetime b2 = g_ev[i].tm + (datetime)(AfterMin(i) * 60);
          Shade(b1, hi + rng, b2, lo - rng, InpBlackoutColor);
          Txt(b1, lo, "NEWS BLACKOUT", InpHighColor, 6, ANCHOR_LEFT_UPPER);
       }
@@ -572,8 +652,9 @@ void DrawPanel(double px)
    datetime now = TimeTradeServer();
    AddRow("NEWS - ECONOMIC CALENDAR", "", acc, 1);
    AddRow("NEWS VOTE", DirStr(g_vote), DirClr(g_vote), 0);
-   AddRow("Why", g_voteWhy, g_black ? InpHighColor : txt, 0);
-   if(g_black) AddRow("!! BLACKOUT !!", g_blackTxt + " - no new trades", InpHighColor, 0);
+   AddRow("Why", g_voteWhy, g_blackout ? InpHighColor : txt, 0);
+   if(g_blackout) AddRow("!! BLACKOUT !!", g_blackTxt + " - no new trades", InpHighColor, 0);
+   AddRow("News state", StateStr(g_state), g_blackout ? InpHighColor : txt, 0);
    string cl = "";
    for(int i = 0; i < g_ncur; i++) cl += (i > 0 ? "," : "") + g_curs[i];
    AddRow("Currencies", cl + (InpMinImportance == NWI_HIGH ? "  (high only)" : "  (moderate + high)"), txt, 0);
@@ -613,14 +694,18 @@ void DrawPanel(double px)
          v += "A " + ValStr(g_ev[i].act, g_ev[i].dig, g_ev[i].unit);
          if(g_ev[i].hasF) v += " vs F " + ValStr(g_ev[i].fc, g_ev[i].dig, g_ev[i].unit);
          v += " " + SignStr(i);
+         if(g_ev[i].zok) v += StringFormat(" z %+.1f", g_ev[i].zs);
+         if(g_ev[i].nodir) v += " (no vote)";
       }
       else v += "actual pending";
       int sd = SymDir(g_ev[i].cur, g_ev[i].impact);
       AddRow(k, v, sd != 0 ? DirClr(sd) : txt, 0);
    }
    if(cnt2 == 0) AddRow("-", "none", clrDimGray, 0);
-   AddRow("Vote rule", "high impact within +/-" + IntegerToString(InpBlackoutMin) + " min = blackout (0); else last "
-          + IntegerToString(VOTE_HOURS) + "h high-impact result: good for base = up, good for quote = down", clrDimGray, 0);
+   AddRow("Vote rule", "blackout " + IntegerToString(InpBlackoutPre) + " min before to " + IntegerToString(InpBlackoutMin) + " min after high impact ("
+          + IntegerToString(InpBlackoutCB) + " for FOMC / rates) = 0; else surprises |z| >= 1 in the last " + IntegerToString(VOTE_HOURS)
+          + "h, 60 min half-life: good for base = up, good for quote = down (gold: USD reversed); FOMC / speeches never vote", clrDimGray, 0);
+   AddRow("Note", "the economic calendar works live only - not in the Strategy Tester", clrDimGray, 0);
 
    int rows = InpPanelRight ? (NB + Cols() - 1) / Cols() : 1;
    int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 380;

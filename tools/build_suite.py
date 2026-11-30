@@ -165,9 +165,10 @@ def main():
     hub = open(os.path.join(ROOT, HUB), encoding="utf-8").read()
     mods = list(MODULES)
     nbuf, defs_extra, plots = 20, [], []
+    skip = set(x.strip() for x in os.environ.get("SUITE_EXCLUDE", "").split(",") if x.strip())
     for p, path, label in OPTIONAL:
         full = os.path.join(ROOT, path)
-        if not os.path.exists(full):
+        if not os.path.exists(full) or p in skip:
             continue
         src = open(full, encoding="utf-8").read()
         mods.append((p, path, nbuf))
