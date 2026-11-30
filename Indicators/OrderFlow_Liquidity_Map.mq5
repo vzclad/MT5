@@ -100,7 +100,7 @@ input color  InpPOCColor      = clrGold;        // POC
 #define T_HEAT 5
 #define T_OPT  6
 #define T_DASH 7
-string g_btnTxt[NBTN] = {"VOL PROFILE","BUY/SELL MAP","OANDA BOOK","BROKER DOM","KEY LEVELS","LIQ HEATMAP","OPTION LVLS","OF PANEL"};
+string g_btnTxt[NBTN] = {"VOL PROFILE","PENDING EST","PENDING REAL","BROKER DOM","KEY LEVELS","LIQ HEATMAP","OPTION LVLS","OF PANEL"};
 bool   g_on[NBTN];
 
 // reason bits
@@ -237,6 +237,7 @@ void Render()
       if(y2 == y1 && y2 < h - 1) y2++;
       g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(g_rl[i].c, g_rl[i].a));
    }
+   RenderCols(w, h);
    g_cv.Update(true);
    g_lastRender = GetTickCount64();
 }
@@ -716,23 +717,163 @@ bool LoadOanda()
 //==================================================================
 // DRAWING
 //==================================================================
-void DrawColumn(int col, string title, const double &val[], int nbins, color c, bool isBuyCol)
+//==================================================================
+// PENDING-ORDER COLUMNS: drawn in pixels in the free space between the
+// last candle and the panel, so they are never hidden by the panel.
+// Mirror layout: SELL orders grow to the left of the centre line,
+// BUY orders grow to the right.
+//==================================================================
+struct SColR { int col; double p1; double p2; double f1; double f2; color c; uchar a; };
+struct SColT { int col; double f; double p; string s; color c; bool hdr; bool right; };
+SColR g_cr[];
+SColT g_ct[];
+int   g_crn = 0, g_ctn = 0, g_ncols = 0;
+
+void FillCol(int col, double p1, double p2, double f1, double f2, color c, double a)
 {
-   int base = 2 + col * (InpHistBars + 3);
-   double mx = 0;
-   for(int i = 0; i < nbins; i++) mx = MathMax(mx, val[i]);
-   if(mx <= 0) return;
-   double top = -DBL_MAX;
-   for(int i = 0; i < nbins; i++)
+   if(g_crn >= ArraySize(g_cr)) ArrayResize(g_cr, g_crn + 256);
+   g_cr[g_crn].col = col; g_cr[g_crn].p1 = p1; g_cr[g_crn].p2 = p2; g_cr[g_crn].f1 = f1; g_cr[g_crn].f2 = f2;
+   g_cr[g_crn].c = c; g_cr[g_crn].a = (uchar)MathMax(0, MathMin(255, (int)MathRound(a * 255.0)));
+   g_crn++;
+}
+
+void TextCol(int col, double f, double p, string txt, color c, bool hdr, bool right)
+{
+   if(g_ctn >= ArraySize(g_ct)) ArrayResize(g_ct, g_ctn + 64);
+   g_ct[g_ctn].col = col; g_ct[g_ctn].f = f; g_ct[g_ctn].p = p; g_ct[g_ctn].s = txt;
+   g_ct[g_ctn].c = c; g_ct[g_ctn].hdr = hdr; g_ct[g_ctn].right = right;
+   g_ctn++;
+}
+
+void RenderCols(int w, int h)
+{
+   if(g_ncols <= 0) return;
+   int left  = TimeToX(g_t[g_total - 1]) + 25;
+   int right = (InpPanelRight && g_on[T_DASH]) ? PanelX() - 12 : w - 12;
+   int gap = 14;
+   int colW = (right - left - gap * (g_ncols - 1)) / g_ncols;
+   if(colW < 60) colW = 60;
+   for(int i = 0; i < g_crn; i++)
    {
-      double r = val[i] / mx;
-      if(r < InpMinShow) continue;
-      double p = BinPrice(i);
-      int len = IMax(1, (int)MathRound(r * InpHistBars));
-      Box(FT(base), p - g_bin * 0.45, FT(base + len), p + g_bin * 0.45, c, 0.25 + 0.65 * r);
-      top = MathMax(top, p);
+      int cx = left + g_cr[i].col * (colW + gap);
+      int x1 = cx + (int)MathRound(g_cr[i].f1 * colW), x2 = cx + (int)MathRound(g_cr[i].f2 * colW);
+      if(x2 <= x1) x2 = x1 + 1;
+      int y1 = PriceToY(g_cr[i].p1), y2 = PriceToY(g_cr[i].p2);
+      if(y1 > y2) { int tmp = y1; y1 = y2; y2 = tmp; }
+      if(x1 >= w || x2 < 0 || y2 < 0 || y1 >= h) continue;
+      if(x2 >= w) x2 = w - 1;
+      if(y1 < 0) y1 = 0;
+      if(y2 >= h) y2 = h - 1;
+      if(y2 == y1) y2++;
+      g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(g_cr[i].c, g_cr[i].a));
    }
-   if(top > -DBL_MAX) Txt(FT(base), top + 2 * g_bin, title, c, 7, ANCHOR_LEFT_LOWER);
+   g_cv.FontSet("Arial", -80);
+   for(int i = 0; i < g_ctn; i++)
+   {
+      int cx = left + g_ct[i].col * (colW + gap);
+      int x = cx + (int)MathRound(g_ct[i].f * colW);
+      int y = g_ct[i].hdr ? 4 : PriceToY(g_ct[i].p) - 6;
+      if(y < 0 || y >= h - 10 || x >= w) continue;
+      if(g_ct[i].right) g_cv.TextOut(x - 3, y, g_ct[i].s, ColorToARGB(g_ct[i].c, 255), TA_RIGHT);
+      else              g_cv.TextOut(x + 3, y, g_ct[i].s, ColorToARGB(g_ct[i].c, 255), TA_LEFT);
+   }
+}
+
+void LabelTop(int col, const double &arr[], double tot, bool buyers, double mx)
+{
+   if(tot <= 0 || mx <= 0) return;
+   bool used[];
+   ArrayResize(used, g_nb);
+   ArrayInitialize(used, false);
+   for(int k = 0; k < 3; k++)
+   {
+      int best = -1; double bv = 0;
+      for(int i = 0; i < g_nb; i++) if(!used[i] && arr[i] > bv) { bv = arr[i]; best = i; }
+      if(best < 0) break;
+      for(int j = IMax(0, best - 4); j <= IMin(g_nb - 1, best + 4); j++) used[j] = true;
+      double r = bv / mx;
+      string t = DoubleToString(100.0 * bv / tot, 1) + "%";
+      if(buyers) TextCol(col, 0.5 + 0.5 * r, BinPrice(best), t, InpBuyColor, false, false);
+      else       TextCol(col, 0.5 - 0.5 * r, BinPrice(best), t, InpSellColor, false, true);
+   }
+}
+
+void DrawPendingEst(double px)
+{
+   int col = g_ncols++;
+   double mx = 0, tb = 0, ts = 0;
+   for(int i = 0; i < g_nb; i++) { mx = MathMax(mx, MathMax(g_buy[i], g_sell[i])); tb += g_buy[i]; ts += g_sell[i]; }
+   TextCol(col, 0.0, 0, "PENDING ORDERS (EST.)   SELL | BUY", clrSilver, true, false);
+   if(mx <= 0) return;
+   for(int i = 0; i < g_nb; i++)
+   {
+      double p = BinPrice(i), rb = g_buy[i] / mx, rs = g_sell[i] / mx;
+      if(rb >= InpMinShow) FillCol(col, p - g_bin * 0.45, p + g_bin * 0.45, 0.5, 0.5 + 0.5 * rb, InpBuyColor, 0.30 + 0.60 * rb);
+      if(rs >= InpMinShow) FillCol(col, p - g_bin * 0.45, p + g_bin * 0.45, 0.5 - 0.5 * rs, 0.5, InpSellColor, 0.30 + 0.60 * rs);
+   }
+   FillCol(col, g_lo, g_lo + g_nb * g_bin, 0.5, 0.5, clrGray, 0.6);
+   LabelTop(col, g_buy, tb + ts, true, mx);
+   LabelTop(col, g_sell, tb + ts, false, mx);
+}
+
+// biggest OANDA bucket of one order type; returns % and the price
+double OaBiggest(bool longSide, bool below, double px, double &price)
+{
+   double best = 0; price = 0;
+   for(int i = 0; i < ArraySize(g_oaP); i++)
+   {
+      double p = g_oaP[i] + g_oaShift;
+      if(below != (p < px)) continue;
+      double v = longSide ? g_oaL[i] : g_oaS[i];
+      if(v > best) { best = v; price = p; }
+   }
+   return best;
+}
+
+void DrawPendingReal(double px)
+{
+   int col = g_ncols++;
+   if(!g_oaOk) { TextCol(col, 0.0, 0, "PENDING REAL (OANDA): start OANDA feeder EA", clrDimGray, true, false); return; }
+   double mx = 0;
+   for(int i = 0; i < ArraySize(g_oaP); i++) mx = MathMax(mx, MathMax(g_oaL[i], g_oaS[i]));
+   bool stale = (TimeGMT() - g_oaTime) > InpStaleMin * 60;
+   MqlDateTime dt; TimeToStruct(g_oaTime, dt);
+   TextCol(col, 0.0, 0, StringFormat("PENDING REAL - OANDA %02d:%02d GMT%s   SELL | BUY", dt.hour, dt.min, stale ? " (old)" : ""), clrSilver, true, false);
+   if(mx <= 0) return;
+   double hw = MathMax(g_oaWidth, _Point) * 0.45;
+   double a = stale ? 0.35 : 0.85;
+   double lo = g_lo, hi = g_lo + g_nb * g_bin;
+   for(int i = 0; i < ArraySize(g_oaP); i++)
+   {
+      double p = g_oaP[i] + g_oaShift;
+      if(p < lo || p > hi) continue;
+      double rl = g_oaL[i] / mx, rs = g_oaS[i] / mx;
+      if(rl > 0.02) FillCol(col, p - hw, p + hw, 0.5, 0.5 + 0.5 * rl, InpBuyColor, a);
+      if(rs > 0.02) FillCol(col, p - hw, p + hw, 0.5 - 0.5 * rs, 0.5, InpSellColor, a);
+   }
+   FillCol(col, lo, hi, 0.5, 0.5, clrGray, 0.6);
+   double pr, v;
+   v = OaBiggest(true, true, px, pr);   if(v > 0) TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY LMT " + DoubleToString(v, 1) + "%", InpBuyColor, false, false);
+   v = OaBiggest(true, false, px, pr);  if(v > 0) TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY STP " + DoubleToString(v, 1) + "%", InpBuyColor, false, false);
+   v = OaBiggest(false, false, px, pr); if(v > 0) TextCol(col, 0.5 - 0.5 * v / mx, pr, "SELL LMT " + DoubleToString(v, 1) + "%", InpSellColor, false, true);
+   v = OaBiggest(false, true, px, pr);  if(v > 0) TextCol(col, 0.5 - 0.5 * v / mx, pr, "SELL STP " + DoubleToString(v, 1) + "%", InpSellColor, false, true);
+}
+
+void DrawDomCol()
+{
+   int col = g_ncols++;
+   TextCol(col, 0.0, 0, "BROKER DOM (live)   SELL | BUY", clrSilver, true, false);
+   double mx = 0;
+   for(int i = 0; i < ArraySize(g_domV); i++) mx = MathMax(mx, g_domV[i]);
+   if(mx <= 0) return;
+   double hw = MathMax(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE), _Point) * 0.5;
+   for(int i = 0; i < ArraySize(g_domV); i++)
+   {
+      double r = g_domV[i] / mx;
+      bool sell = (g_domT[i] == BOOK_TYPE_SELL || g_domT[i] == BOOK_TYPE_SELL_MARKET);
+      if(sell) FillCol(col, g_domP[i] - hw, g_domP[i] + hw, 0.5 - 0.5 * r, 0.5, InpSellColor, 0.85);
+      else     FillCol(col, g_domP[i] - hw, g_domP[i] + hw, 0.5, 0.5 + 0.5 * r, InpBuyColor, 0.85);
+   }
 }
 
 void DrawHeatmap()
@@ -783,61 +924,10 @@ void DrawMap()
    if(g_total < 50 || g_nb <= 0) return;
    int last = g_total - 1;
    double px = g_c[last];
-   int col = 0;
-
-   if(g_on[T_MAP])
-   {
-      DrawColumn(col++, "BUYERS (est.)", g_buy, g_nb, InpBuyColor, true);
-      DrawColumn(col++, "SELLERS (est.)", g_sell, g_nb, InpSellColor, false);
-   }
-
-   if(g_on[T_OANDA] && g_oaOk)
-   {
-      int base = 2 + col * (InpHistBars + 3);
-      double mx = 0;
-      for(int i = 0; i < ArraySize(g_oaP); i++) mx = MathMax(mx, MathMax(g_oaL[i], g_oaS[i]));
-      bool stale = (TimeGMT() - g_oaTime) > InpStaleMin * 60;
-      if(mx > 0)
-      {
-         double hw = MathMax(g_oaWidth, _Point) * 0.45;
-         double topP = -DBL_MAX;
-         for(int i = 0; i < ArraySize(g_oaP); i++)
-         {
-            double p = g_oaP[i] + g_oaShift;
-            if(p < g_lo || p > g_lo + g_nb * g_bin) continue;
-            int lb = (int)MathRound(g_oaL[i] / mx * InpHistBars);
-            int sb = (int)MathRound(g_oaS[i] / mx * InpHistBars);
-            if(lb > 0) Box(FT(base), p, FT(base + lb), p + hw, InpBuyColor, stale ? 0.3 : 0.85);
-            if(sb > 0) Box(FT(base), p - hw, FT(base + sb), p, InpSellColor, stale ? 0.3 : 0.85);
-            topP = MathMax(topP, p);
-         }
-         MqlDateTime dt; TimeToStruct(g_oaTime, dt);
-         if(topP > -DBL_MAX)
-            Txt(FT(base), topP + 2 * g_bin, StringFormat("OANDA ORDERS %02d:%02d GMT%s", dt.hour, dt.min, stale ? " (old)" : ""), clrSilver, 7, ANCHOR_LEFT_LOWER);
-      }
-      col++;
-   }
-
-   if(g_on[T_DOM] && g_domHas)
-   {
-      int base = 2 + col * (InpHistBars + 3);
-      double mx = 0;
-      for(int i = 0; i < ArraySize(g_domV); i++) mx = MathMax(mx, g_domV[i]);
-      if(mx > 0)
-      {
-         double hw = MathMax(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE), _Point) * 0.5;
-         double topP = -DBL_MAX;
-         for(int i = 0; i < ArraySize(g_domV); i++)
-         {
-            int len = IMax(1, (int)MathRound(g_domV[i] / mx * InpHistBars));
-            bool sell = (g_domT[i] == BOOK_TYPE_SELL || g_domT[i] == BOOK_TYPE_SELL_MARKET);
-            Box(FT(base), g_domP[i] - hw, FT(base + len), g_domP[i] + hw, sell ? InpSellColor : InpBuyColor);
-            topP = MathMax(topP, g_domP[i]);
-         }
-         if(topP > -DBL_MAX) Txt(FT(base), topP + 2 * hw, "BROKER DOM (live)", clrSilver, 7, ANCHOR_LEFT_LOWER);
-      }
-      col++;
-   }
+   g_crn = 0; g_ctn = 0; g_ncols = 0;
+   if(g_on[T_MAP])              DrawPendingEst(px);
+   if(g_on[T_OANDA])            DrawPendingReal(px);
+   if(g_on[T_DOM] && g_domHas)  DrawDomCol();
 
    if(g_on[T_PROF] && g_poc >= 0)
    {
@@ -1024,6 +1114,27 @@ void DrawPanel(double px)
    else if(g_oaOk) src = "OANDA BOOK + estimate";
    AddRow("ORDER FLOW / LIQUIDITY MAP", "", clrGold);
    AddRow("Data", src, txt);
+   {
+      // estimated pending orders by type, within 3 ATR of price
+      double bl = 0, bs = 0, sl = 0, ss = 0;
+      for(int i = 0; i < g_nb; i++)
+      {
+         double p = BinPrice(i);
+         if(MathAbs(p - px) > 3 * g_atr) continue;
+         if(p < px) { bl += g_buy[i]; ss += g_sell[i]; } else { bs += g_buy[i]; sl += g_sell[i]; }
+      }
+      double tot = bl + bs + sl + ss;
+      if(tot > 0)
+      {
+         AddRow("PENDING (EST.)", "within 3 ATR of price", clrGold);
+         AddRow(" Buy limits  below", StringFormat("%.0f%%", 100 * bl / tot), InpBuyColor);
+         AddRow(" Buy stops   above", StringFormat("%.0f%%", 100 * bs / tot), InpBuyColor);
+         AddRow(" Sell limits above", StringFormat("%.0f%%", 100 * sl / tot), InpSellColor);
+         AddRow(" Sell stops  below", StringFormat("%.0f%%", 100 * ss / tot), InpSellColor);
+         AddRow(" TOTAL buy / sell", StringFormat("%.0f%% / %.0f%%", 100 * (bl + bs) / tot, 100 * (sl + ss) / tot),
+                (bl + bs) >= (sl + ss) ? InpBuyColor : InpSellColor);
+      }
+   }
    double imb = Imbalance(px, 2.0);
    double bp = 50.0 * (1 + imb);
    AddRow("Est. buy/sell", StringFormat("%.0f%% / %.0f%%  (within 2 ATR)", bp, 100 - bp), imb > 0.1 ? InpBuyColor : (imb < -0.1 ? InpSellColor : txt));
@@ -1056,9 +1167,19 @@ void DrawPanel(double px)
          double p = g_oaP[i] + g_oaShift;
          if(p < px) { lb += g_oaL[i]; sb += g_oaS[i]; } else { la += g_oaL[i]; sa += g_oaS[i]; }
       }
-      AddRow("OANDA below price", StringFormat("buy lim %.1f%% | sell stp %.1f%%", lb, sb), txt);
-      AddRow("OANDA above price", StringFormat("buy stp %.1f%% | sell lim %.1f%%", la, sa), txt);
-      AddRow("OANDA snapshot", TimeToString(g_oaTime, TIME_DATE | TIME_MINUTES) + " GMT", txt);
+      double pr;
+      AddRow("PENDING (OANDA REAL)", "% of client orders, " + TimeToString(g_oaTime, TIME_MINUTES) + " GMT", clrGold);
+      OaBiggest(true, true, px, pr);
+      AddRow(" Buy limits  below", StringFormat("%.1f%%  max @ %s", lb, Px(pr)), InpBuyColor);
+      OaBiggest(true, false, px, pr);
+      AddRow(" Buy stops   above", StringFormat("%.1f%%  max @ %s", la, Px(pr)), InpBuyColor);
+      OaBiggest(false, false, px, pr);
+      AddRow(" Sell limits above", StringFormat("%.1f%%  max @ %s", sa, Px(pr)), InpSellColor);
+      OaBiggest(false, true, px, pr);
+      AddRow(" Sell stops  below", StringFormat("%.1f%%  max @ %s", sb, Px(pr)), InpSellColor);
+      double tb = lb + la, ts = sb + sa;
+      if(tb + ts > 0)
+         AddRow(" TOTAL buy / sell", StringFormat("%.0f%% / %.0f%%", 100 * tb / (tb + ts), 100 * ts / (tb + ts)), tb >= ts ? InpBuyColor : InpSellColor);
    }
    else AddRow("OANDA", "run OANDA_OrderBook_Feeder EA", clrDimGray);
    if(g_mfOk)
@@ -1120,7 +1241,7 @@ int OnInit()
    for(int i = 0; i < 4; i++) PlotIndexSetDouble(i, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "OrderFlow Liquidity Map");
    ChartSetInteger(0, CHART_SHIFT, true);
-   ChartSetDouble(0, CHART_SHIFT_SIZE, 35.0);
+   ChartSetDouble(0, CHART_SHIFT_SIZE, 45.0);
    LoadStates();
    DrawButtons();
    if(InpUseDOM && SymbolInfoInteger(_Symbol, SYMBOL_TICKS_BOOKDEPTH) > 0) g_domSub = MarketBookAdd(_Symbol);
