@@ -10,8 +10,11 @@
 
 string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS","NEWS","RISK","PROVEN"};
 // evidence weights from the research panel (docs/research_world): A = peer-reviewed 2.0 ... folklore 0.5, tools 0
-double   g_hubW[HUB_NM]    = {0.5, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5, 1.0, 0.0, 2.0};
-string   g_hubGrade[HUB_NM] = {"D/C","B (HTF trend)","D","C","B (same-bar)","C/D","C/D","C","A/B","B","tool","A"};
+// panel consensus (discussion_1_quant, discussion_2_gold): cap the trend family, folklore = display only (0)
+double   g_hubW[HUB_NM]    = {0.5, 0.5, 0.0, 0.0, 0.5, 0.0, 0.25, 0.5, 1.0, 0.75, 0.0, 2.0};
+string   g_hubGrade[HUB_NM] = {"C (structure trend)","C/D (HTF trend part B)","D - display only","C/weak - display only",
+                               "C (tick proxy)","D (estimated) - display only","C/D","C (extremes only)",
+                               "A/B (CTA, fixes, IB)","B (surprise) + veto","tool (veto only)","A (peer-reviewed)"};
 string   g_hubLearn[HUB_NM] =
 {
    "SMC: market structure (BOS/CHoCH), order blocks, FVG, liquidity. Vote = swing trend when internal structure agrees.",
@@ -626,7 +629,7 @@ void Hub_Draw()
       bool act = (k == g_hubActive);
       string t = (act ? "[ " : "") + g_hubName[k] + " " + sym + (act ? " ]" : "");
       Hub_Btn(HUB_PFX + "m" + IntegerToString(k), x + k * (cw + 2), y + 28, cw, 22, t, bg, clrWhite, act ? clrGold : C'20,20,25', 7,
-              g_hubLearn[k] + "  NOW: " + g_hubWhy[k]);
+              g_hubLearn[k] + "  EVIDENCE: " + g_hubGrade[k] + StringFormat(" (weight %.2g)", g_hubW[k]) + "  NOW: " + g_hubWhy[k]);
    }
    // AI LEARN button (not counted in the confluence; it learns from the others)
    {
