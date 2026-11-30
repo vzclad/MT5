@@ -99,7 +99,7 @@
 #define WH_BUF0  7
 #define HUB_BUF  18
 #define BK_BUF0  19
-
+#define HAS_AI2
 
 input group "=== SUITE (overall signal) ==="
 input bool   InpHubSolo     = true;   // SOLO view: draw only the selected method
@@ -5983,10 +5983,12 @@ void BK_ComputeFixStats()
    BK_g_fixRev = (cnt > 0) ? 100.0 * rev / cnt : 0;
 }
 
+// index of the last bar with time <= t (r[] oldest first); -1 outside the data, in the forming bar or in a gap
 int BK_iBarShiftArr(const MqlRates &r[], int n, datetime t)
 {
+   if(n <= 0 || n > ArraySize(r)) return -1;
+   if(t < r[0].time || t > r[n - 1].time) return -1;
    int lo = 0, hi = n - 1;
-   if(t < r[0].time || t > r[n - 1].time + 300) return -1;
    while(lo < hi)
    {
       int mid = (lo + hi + 1) / 2;
@@ -6010,22 +6012,36 @@ void BK_ComputeIntermarket()
       }
    }
    if(BK_g_imSym == "" || BK_g_imSym == _Symbol) return;
-   SymbolSelect(BK_g_imSym, true);
+   if(!SymbolSelect(BK_g_imSym, true)) return;
+   int bars = BK_IMax(BK_InpIMBars, 10);
+   MqlRates qa[], qb[];
+   int na = CopyRates(BK_g_imSym, (ENUM_TIMEFRAMES)_Period, 0, bars + 1, qa);
+   int nb = CopyRates(_Symbol, (ENUM_TIMEFRAMES)_Period, 0, bars + 1, qb);
+   if(na < bars || nb < bars) return;
+   // align both series on identical bar times (arrays are oldest first)
    double a[], b[];
-   int na = CopyClose(BK_g_imSym, (ENUM_TIMEFRAMES)_Period, 0, BK_InpIMBars + 1, a);
-   int nb = CopyClose(_Symbol, (ENUM_TIMEFRAMES)_Period, 0, BK_InpIMBars + 1, b);
-   if(na < BK_InpIMBars || nb < BK_InpIMBars) return;
-   int n = MathMin(na, nb);
+   ArrayResize(a, BK_IMin(na, nb)); ArrayResize(b, BK_IMin(na, nb));
+   int n = 0, ia = 0, jb = 0;
+   while(ia < na && jb < nb)
+   {
+      if(qa[ia].time == qb[jb].time) { a[n] = qa[ia].close; b[n] = qb[jb].close; n++; ia++; jb++; }
+      else if(qa[ia].time < qb[jb].time) ia++;
+      else jb++;
+   }
+   if(n < 10) return;
    double ma = 0, mb = 0;
    double ra[], rb[];
    ArrayResize(ra, n - 1); ArrayResize(rb, n - 1);
-   for(int i = 1; i < n; i++) { ra[i - 1] = a[na - n + i] - a[na - n + i - 1]; rb[i - 1] = b[nb - n + i] - b[nb - n + i - 1]; ma += ra[i - 1]; mb += rb[i - 1]; }
+   for(int i = 1; i < n; i++) { ra[i - 1] = a[i] - a[i - 1]; rb[i - 1] = b[i] - b[i - 1]; ma += ra[i - 1]; mb += rb[i - 1]; }
    ma /= (n - 1); mb /= (n - 1);
    double sab = 0, saa = 0, sbb = 0;
    for(int i = 0; i < n - 1; i++) { sab += (ra[i] - ma) * (rb[i] - mb); saa += (ra[i] - ma) * (ra[i] - ma); sbb += (rb[i] - mb) * (rb[i] - mb); }
    BK_g_imCorr = (saa > 0 && sbb > 0) ? sab / MathSqrt(saa * sbb) : 0;
-   double e = BK_EMA(a, 0, na - 1, 20);
-   BK_g_imTrend = (a[na - 1] > e) ? 1 : -1;
+   double ca[];
+   ArrayResize(ca, na);
+   for(int i = 0; i < na; i++) ca[i] = qa[i].close;
+   double e = BK_EMA(ca, 0, na - 1, 20);
+   BK_g_imTrend = (ca[na - 1] > e) ? 1 : -1;
    BK_g_imOk = true;
 }
 
@@ -6043,17 +6059,19 @@ void BK_ComputeSeasonality()
    {
       MqlDateTime d;
       TimeToStruct(r[i].time, d);
+      if(r[i].open <= 0) continue;
       double ret = (r[i].close - r[i].open) / r[i].open * 10000.0;     // basis points
       BK_g_hrMean[d.hour] += ret; s2[d.hour] += ret * ret; BK_g_hrN[d.hour]++;
       BK_g_dwMean[d.day_of_week] += ret; BK_g_dwN[d.day_of_week]++;
    }
    for(int h = 0; h < 24; h++)
    {
-      if(BK_g_hrN[h] < 10) continue;
+      if(BK_g_hrN[h] <= 0) continue;
       double m = BK_g_hrMean[h] / BK_g_hrN[h];
-      double var = s2[h] / BK_g_hrN[h] - m * m;
-      BK_g_hrMean[h] = m;
-      BK_g_hrT[h] = (var > 0) ? m / MathSqrt(var / BK_g_hrN[h]) : 0;
+      BK_g_hrMean[h] = m;                                   // mean for every hour (not a raw sum)
+      if(BK_g_hrN[h] < 10) continue;                        // too few samples for a t-test
+      double vr = (s2[h] - BK_g_hrN[h] * m * m) / (BK_g_hrN[h] - 1);   // sample variance
+      BK_g_hrT[h] = (vr > 0) ? m / MathSqrt(vr / BK_g_hrN[h]) : 0;
    }
    for(int k = 0; k < 7; k++) if(BK_g_dwN[k] > 0) BK_g_dwMean[k] /= BK_g_dwN[k];
    MqlDateTime now;
@@ -6083,7 +6101,7 @@ void BK_ComputeVote()
       BK_g_voteWhy += BK_g_imSym + (BK_g_imTrend > 0 ? " rising; " : " falling; ");
    }
    int n = ArraySize(BK_g_ib);
-   if(n > 0 && BK_g_t[BK_g_total - 1] >= BK_g_ib[n - 1].t1)
+   if(n > 0 && BK_g_ibToday && TimeCurrent() >= BK_g_ib[n - 1].t1)     // today's IB, once complete
    {
       if(px > BK_g_ib[n - 1].hi) { v++; BK_g_voteWhy += "above IB high; "; }
       if(px < BK_g_ib[n - 1].lo) { v--; BK_g_voteWhy += "below IB low; "; }
@@ -6101,15 +6119,18 @@ void BK_ComputeVote()
 
 void BK_Compute()
 {
-   BK_g_srvOff = (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 3600.0) * 3600;
+   BK_g_srvOff = (long)MathRound((double)((long)TimeTradeServer() - (long)TimeGMT()) / 3600.0) * 3600;
    BK_ComputeDaily();
    BK_ComputeIB();
    BK_ComputeFixStats();
    BK_ComputeIntermarket();
    BK_ComputeSeasonality();
    BK_ComputeVote();
-   ArrayInitialize(BK_BkBuf, EMPTY_VALUE);
-   BK_BkBuf[BK_g_total - 1] = BK_g_vote;
+   if(BK_g_total > 0 && BK_g_total <= ArraySize(BK_BkBuf))
+   {
+      ArrayInitialize(BK_BkBuf, EMPTY_VALUE);
+      BK_BkBuf[BK_g_total - 1] = BK_g_vote;
+   }
 }
 
 //==================================================================
@@ -6184,7 +6205,7 @@ void BK_DrawAll()
    }
    if(BK_On(BK_T_FIX) && PeriodSeconds() <= 3600)
    {
-      datetime dayUTC = (datetime)(((long)(BK_g_t[BK_g_total - 1] - BK_g_srvOff) / 86400) * 86400);
+      datetime dayUTC = (datetime)((((long)BK_g_t[BK_g_total - 1] - BK_g_srvOff) / 86400) * 86400);
       for(int k = BK_InpDays; k >= 0; k--)
       {
          datetime d = dayUTC - k * 86400;
@@ -6209,14 +6230,20 @@ void BK_DrawAll()
    }
    if(BK_On(BK_T_RND))
    {
-      double major = (px > 500) ? 100.0 : 1000 * _Point, minor = major / 2.0;
+      double major = (px > 500) ? 100.0 : 1000 * _Point;
       double rng = MathMax(BK_g_adr, 50 * _Point) * 2.0;
-      double first = MathFloor((px - rng) / minor) * minor;
-      for(double lv = first; lv <= px + rng; lv += minor)
+      for(int guard = 0; guard < 12 && major > 0 && 4.0 * rng / major > 40.0; guard++) major *= 10.0;   // max ~40 levels
+      double minor = major / 2.0;
+      if(minor > 0)
       {
-         bool maj = MathAbs(MathMod(lv + major * 0.001, major)) < minor * 0.01;
-         BK_HL(t1, t2, lv, BK_InpRoundColor, maj ? STYLE_SOLID : STYLE_DOT, maj ? 2 : 1);
-         BK_Txt(t1, lv, (maj ? "BIG FIGURE " : "ROUND ") + BK_Px(lv), BK_InpRoundColor, 6, ANCHOR_LEFT_LOWER);
+         long q0 = (long)MathFloor((px - rng) / minor);
+         for(long q = q0; q <= q0 + 60 && q * minor <= px + rng; q++)    // integer steps: no float drift
+         {
+            double lv = NormalizeDouble(q * minor, _Digits);
+            bool maj = (q % 2 == 0);
+            BK_HL(t1, t2, lv, BK_InpRoundColor, maj ? STYLE_SOLID : STYLE_DOT, maj ? 2 : 1);
+            BK_Txt(t1, lv, (maj ? "BIG FIGURE " : "ROUND ") + BK_Px(lv), BK_InpRoundColor, 6, ANCHOR_LEFT_LOWER);
+         }
       }
    }
    ObjectsDeleteAll(0, BK_PFX + "D_");
@@ -6236,7 +6263,7 @@ int  BK_PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - B
 void BK_DrawButtons()
 {
    int h = 18, gap = 2;
-   int cols = BK_InpPanelRight ? BK_InpBtnCols : BK_NB;
+   int cols = BK_InpPanelRight ? BK_IMax(1, BK_InpBtnCols) : BK_NB;
    int bw = BK_InpPanelRight ? (BK_InpPanelW - gap * (cols - 1)) / cols : 90;
    int x0 = BK_InpPanelRight ? BK_PanelX() : BK_InpBtnX;
    int y0 = BK_InpPanelRight ? BK_InpPanelY : BK_InpBtnY;
@@ -6355,7 +6382,7 @@ void BK_DrawPanel(double px)
       string st = "inside";
       if(px > BK_g_ib[n - 1].hi) st = "ABOVE IB high";
       if(px < BK_g_ib[n - 1].lo) st = "BELOW IB low";
-      BK_AddRow("Today IB", BK_Px(BK_g_ib[n - 1].lo) + " - " + BK_Px(BK_g_ib[n - 1].hi) + "  " + st, txt, 0);
+      BK_AddRow(BK_g_ibToday ? "Today IB" : "Last IB",BK_Px(BK_g_ib[n - 1].lo) + " - " + BK_Px(BK_g_ib[n - 1].hi) + "  " + st, txt, 0);
       int tot = BK_g_ibUp + BK_g_ibDn + BK_g_ibBoth + BK_g_ibNone;
       BK_AddRow("IB break stats", "up " + BK_Pct(BK_g_ibUp, tot) + " | down " + BK_Pct(BK_g_ibDn, tot) + " | both " + BK_Pct(BK_g_ibBoth, tot) + " | none " + BK_Pct(BK_g_ibNone, tot), txt, 0);
    }
@@ -6392,12 +6419,13 @@ void BK_DrawPanel(double px)
    for(int k = 1; k <= 5; k++) dw += dn[k] + StringFormat(" %+.1f ", BK_g_dwMean[k]);
    BK_AddRow("Weekday avg (bp/h)", dw, txt, 0);
 
-   int rows = BK_InpPanelRight ? (BK_NB + BK_InpBtnCols - 1) / BK_InpBtnCols : 1;
+   int bc = BK_IMax(1, BK_InpBtnCols);
+   int rows = BK_InpPanelRight ? (BK_NB + bc - 1) / bc : 1;
    int rh = BK_InpFontSize + 7, W = BK_InpPanelRight ? BK_InpPanelW : 380;
    int x = BK_InpPanelRight ? BK_PanelX() : BK_InpBtnX;
    int y = (BK_InpPanelRight ? BK_InpPanelY : BK_InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   BK_WrapRows((int)((W - vx - 8) / (BK_InpFontSize * 0.75)));
+   BK_WrapRows((int)((W - vx - 8) / (BK_IMax(6, BK_InpFontSize) * 0.75)));
    string bg = BK_PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -6456,8 +6484,18 @@ void BK_OnDeinit(const int reason)
 void BK_OnTimer()
 {
    if(BK_g_total < 50) return;
-   BK_ComputeIntermarket();
-   BK_ComputeVote();
+   if((ArraySize(BK_g_ib) == 0 || BK_g_adr <= 0) && BK_g_retry < 30)   // M5 / D1 history was still loading: retry
+   {
+      BK_g_retry++;
+      BK_Compute();
+      BK_DrawAll();
+   }
+   else
+   {
+      BK_ComputeIntermarket();
+      BK_ComputeVote();
+      if(BK_g_total <= ArraySize(BK_BkBuf)) BK_BkBuf[BK_g_total - 1] = BK_g_vote;
+   }
    BK_DrawPanel(BK_g_c[BK_g_total - 1]);
    ChartRedraw();
 }
@@ -6493,6 +6531,7 @@ int BK_OnCalculate(const int rates_total,
    {
       BK_g_lastBar = time[rates_total - 1];
       BK_g_total = rates_total;
+      BK_g_retry = 0;
       ArrayCopy(BK_g_o, open); ArrayCopy(BK_g_h, high); ArrayCopy(BK_g_l, low);
       ArrayCopy(BK_g_c, close); ArrayCopy(BK_g_t, time);
       BK_Compute();
@@ -7365,4 +7404,298 @@ int OnCalculate(const int rates_total,
    HubBuf[rates_total - 1] = g_hubOverall;
    Hub_Draw();
    return(rates_total);
+}
+
+
+
+//==================================================================
+// AI LEARNING 2  -  k-NN with Lorentzian distance + triple-barrier labels
+//   Labels (Lopez de Prado triple barrier): from the close of bar b,
+//   upper = close + k*ATR, lower = close - k*ATR (k = InpAIATR), time
+//   barrier = InpAIHorizon bars. The first barrier touched gives UP / DOWN;
+//   at the time barrier the sign of the return counts only if the move is
+//   larger than 0.25 ATR, otherwise the bar is left out.
+//   Model: k nearest neighbours by Lorentzian distance
+//   sum log(1 + |xi - yi|) over the AI_NF method votes of AI_Features.
+//   Neighbours only from bars whose outcome window ended before the query
+//   bar (no look-ahead), every 4th candidate (chronological spacing).
+//   Test: purged walk-forward over 5 chronological folds (fold f is tested
+//   with neighbours from before the fold minus a gap of InpAIHorizon bars).
+//   Ensemble with the logistic regression of AI LEARNING, each model
+//   weighted by its edge over the majority-class baseline.
+//   Call AI2_Run() once per new bar, right after AI_Run().
+//==================================================================
+input group "=== AI LEARNING 2 (k-NN, Lorentzian) ==="
+input int    InpAI2K        = 8;      // k-NN: neighbours that vote (Lorentzian distance)
+
+#define AI2_MAXLAB   1200     // newest labelled bars used
+#define AI2_MAXSCAN  4800     // bars scanned at most to find them
+#define AI2_MAXPOOL  600      // neighbour candidates per query
+#define AI2_STEP     4        // chronological spacing of candidates
+#define AI2_FOLDS    5        // walk-forward folds
+
+bool   g_ai2Ok       = false;    // k-NN result valid
+double g_ai2P        = 0.5;      // k-NN P(up) for the last closed bar
+double g_ai2Acc      = 0;        // walk-forward accuracy (%) on calls (|P-0.5| >= InpAIMinEdge)
+double g_ai2Base     = 0;        // majority-class baseline (%) on the same test folds
+double g_ai2Ens      = 0.5;      // ensemble P(up) = w1 * g_aiP + w2 * g_ai2P
+double g_ai2W1       = 0;        // ensemble weight of the logistic regression
+double g_ai2W2       = 0;        // ensemble weight of the k-NN
+int    g_ai2Calls    = 0;        // walk-forward calls
+int    g_ai2Tested   = 0;        // walk-forward test bars
+int    g_ai2N        = 0;        // labelled bars used
+int    g_ai2NbUp     = 0;        // neighbours labelled UP (last bar)
+int    g_ai2NbN      = 0;        // neighbours found (last bar)
+int    g_ai2KVote    = HUB_NA;   // k-NN vote alone (+1 / -1 / 0, HUB_NA = no data)
+int    g_ai2Vote     = HUB_NA;   // ensemble vote  (+1 / -1 / 0, HUB_NA = no data)
+string g_ai2Msg      = "learning...";
+int    g_ai2KeyTotal = -1;
+int    g_ai2KeyFrom  = -1;
+double g_ai2KeyC     = 0;
+
+// one Lorentzian term log(1 + |d|); votes differ by 0, 1 or 2
+double AI2_LTerm(double d)
+{
+   if(d < 0) d = -d;
+   if(d < 1e-9) return 0.0;
+   if(MathAbs(d - 1.0) < 1e-9) return 0.69314718055994531;
+   if(MathAbs(d - 2.0) < 1e-9) return 1.09861228866810969;
+   return MathLog(1.0 + d);
+}
+
+// triple-barrier label of bar b: +1 / -1, 0 = left out; needs b + H <= last
+int AI2_Label(int b, int H, int last)
+{
+   int end = b + H;
+   if(b < 0 || end > last) return 0;
+   double atr = SMC_g_atr[b], c0 = SMC_g_c[b];
+   if(!MathIsValidNumber(atr) || !MathIsValidNumber(c0) || atr <= 0) return 0;
+   double kk = (InpAIATR > 0) ? InpAIATR : 1.0;
+   double upB = c0 + kk * atr, dnB = c0 - kk * atr;
+   for(int j = b + 1; j <= end; j++)
+   {
+      bool hu = (SMC_g_h[j] >= upB), hd = (SMC_g_l[j] <= dnB);
+      if(hu && hd) return 0;            // both barriers inside one bar: order unknown
+      if(hu) return 1;
+      if(hd) return -1;
+   }
+   double r = SMC_g_c[end] - c0;
+   if(MathAbs(r) > 0.25 * atr) return (r > 0) ? 1 : -1;
+   return 0;
+}
+
+// k nearest neighbours (Lorentzian) of query Q[] among samples 0..poolEnd,
+// newest first, every AI2_STEP-th, at most AI2_MAXPOOL candidates.
+// bd[] / by[] are work arrays of at least K elements. P(up) with +1 smoothing.
+double AI2_Knn(const double &F[], const int &Y[], const double &Q[], int poolEnd, int K,
+               double &bd[], int &by[], int &nUp, int &nFound)
+{
+   nUp = 0;
+   nFound = 0;
+   int cand = 0;
+   for(int j = poolEnd; j >= 0 && cand < AI2_MAXPOOL; j -= AI2_STEP)
+   {
+      cand++;
+      int o = j * AI_NF;
+      double d = 0;
+      for(int f = 0; f < AI_NF; f++) d += AI2_LTerm(F[o + f] - Q[f]);
+      int p = -1;
+      if(nFound < K) { p = nFound; nFound++; }
+      else if(d < bd[K - 1]) p = K - 1;
+      if(p < 0) continue;
+      // sorted insert (ascending distance); ties keep the newer neighbour first
+      while(p > 0 && bd[p - 1] > d) { bd[p] = bd[p - 1]; by[p] = by[p - 1]; p--; }
+      bd[p] = d;
+      by[p] = Y[j];
+   }
+   for(int m = 0; m < nFound; m++) if(by[m] > 0) nUp++;
+   return (nUp + 1.0) / (nFound + 2.0);
+}
+
+bool AI2_DataReady()
+{
+   int t = SMC_g_total;
+   if(t < 300 || OF_g_total != t || WH_g_total != t) return false;
+   if(ArraySize(SMC_g_c) < t || ArraySize(SMC_g_h) < t || ArraySize(SMC_g_l) < t || ArraySize(SMC_g_atr) < t) return false;
+   if(ArraySize(SMC_g_inTr) < t || ArraySize(SMC_g_mdlB) < t || ArraySize(SMC_g_htfB) < t ||
+      ArraySize(SMC_g_amdB) < t || ArraySize(SMC_g_patB) < t || ArraySize(SMC_g_pdz) < t) return false;
+   if(ArraySize(WH_g_cvd) < t || ArraySize(WH_g_v) < t) return false;
+   int nl = ArraySize(OF_g_lvP);
+   if(ArraySize(OF_g_lvK) != nl || ArraySize(OF_g_lvE) < nl || ArraySize(OF_g_lvSide) < nl || ArraySize(OF_g_lvW) < nl) return false;
+   return true;
+}
+
+// ensemble of the logistic regression (hub) and the k-NN
+void AI2_Ensemble()
+{
+   bool lr = g_aiOk, kn = g_ai2Ok;
+   if(!lr && !kn) { g_ai2W1 = 0; g_ai2W2 = 0; g_ai2Ens = 0.5; g_ai2Vote = HUB_NA; return; }
+   if(lr && !kn)      { g_ai2W1 = 1; g_ai2W2 = 0; }
+   else if(!lr && kn) { g_ai2W1 = 0; g_ai2W2 = 1; }
+   else if(g_aiTestN > 0)
+   {
+      double e1 = MathMax(0.01, g_aiAcc - g_aiBase), e2 = MathMax(0.01, g_ai2Acc - g_ai2Base);
+      g_ai2W1 = e1 / (e1 + e2);
+      g_ai2W2 = e2 / (e1 + e2);
+   }
+   else { g_ai2W1 = 0.5; g_ai2W2 = 0.5; }
+   g_ai2Ens = g_ai2W1 * g_aiP + g_ai2W2 * g_ai2P;
+   g_ai2Vote = (g_ai2Ens >= 0.5 + InpAIMinEdge) ? 1 : (g_ai2Ens <= 0.5 - InpAIMinEdge ? -1 : 0);
+}
+
+void AI2_Fail(string why)
+{
+   g_ai2Ok = false;
+   g_ai2Msg = why;
+   g_ai2KVote = HUB_NA;
+   g_ai2KeyTotal = -1;
+   AI2_Ensemble();
+}
+
+void AI2_Run()
+{
+   if(!InpAI) { AI2_Fail("AI learning is off (inputs)"); return; }
+   if(!AI2_DataReady()) { AI2_Fail("waiting for data"); return; }
+   int H = MathMax(1, InpAIHorizon);
+   int K = MathMax(1, InpAI2K);
+   int last = SMC_g_total - 2;
+   int from = MathMax(MathMax(SMC_g_start, OF_g_start), WH_g_start) + 30;
+   int to   = last - H;
+   if(to - from < 200) { AI2_Fail("not enough history (scroll back / more bars)"); return; }
+   // once per closed bar: reuse the k-NN result, refresh only the ensemble
+   if(SMC_g_total == g_ai2KeyTotal && from == g_ai2KeyFrom && SMC_g_c[last] == g_ai2KeyC) { AI2_Ensemble(); return; }
+   g_ai2KeyTotal = SMC_g_total;
+   g_ai2KeyFrom  = from;
+   g_ai2KeyC     = SMC_g_c[last];
+   g_ai2Ok = false;
+   g_ai2KVote = HUB_NA;
+
+   // 1. newest labelled bars (triple barrier), collected newest -> oldest
+   int tmpB[], tmpY[];
+   ArrayResize(tmpB, AI2_MAXLAB);
+   ArrayResize(tmpY, AI2_MAXLAB);
+   int n = 0;
+   int stopB = MathMax(from, to - AI2_MAXSCAN + 1);
+   for(int b = to; b >= stopB && n < AI2_MAXLAB; b--)
+   {
+      int y = AI2_Label(b, H, last);
+      if(y == 0) continue;
+      tmpB[n] = b;
+      tmpY[n] = y;
+      n++;
+   }
+   if(n < 200) { g_ai2Msg = "too few clear moves to learn from"; AI2_Ensemble(); return; }
+
+   // chronological order + the votes known at each bar
+   int B[], Y[];
+   double F[], x[], q[];
+   ArrayResize(B, n);
+   ArrayResize(Y, n);
+   ArrayResize(F, n * AI_NF);
+   ArrayResize(x, AI_NF);
+   ArrayResize(q, AI_NF);
+   for(int i = 0; i < n; i++)
+   {
+      int s = n - 1 - i;
+      B[i] = tmpB[s];
+      Y[i] = tmpY[s];
+      ArrayInitialize(x, 0.0);
+      AI_Features(B[i], x);
+      for(int f = 0; f < AI_NF; f++) F[i * AI_NF + f] = x[f];
+   }
+   double bd[];
+   int by[];
+   ArrayResize(bd, K);
+   ArrayResize(by, K);
+   int nUp = 0, nFound = 0;
+
+   // 2. purged walk-forward (fold 0 only trains)
+   int calls = 0, hits = 0, tested = 0, baseHits = 0;
+   for(int fo = 1; fo < AI2_FOLDS; fo++)
+   {
+      int s0 = fo * n / AI2_FOLDS, e0 = (fo + 1) * n / AI2_FOLDS;
+      if(e0 > n) e0 = n;
+      if(e0 <= s0) continue;
+      int cut = B[s0] - H;                 // neighbours need B[j] + H < B[s0]
+      int pe = s0 - 1;
+      while(pe >= 0 && B[pe] >= cut) pe--;
+      if(pe + 1 < K * AI2_STEP) continue;  // pool too small
+      int ups = 0, cnt = 0;
+      for(int i = s0; i < e0; i++)
+      {
+         cnt++;
+         if(Y[i] > 0) ups++;
+         for(int f = 0; f < AI_NF; f++) q[f] = F[i * AI_NF + f];
+         double p = AI2_Knn(F, Y, q, pe, K, bd, by, nUp, nFound);
+         if(MathAbs(p - 0.5) < InpAIMinEdge) continue;
+         calls++;
+         if((p > 0.5 ? 1 : -1) == Y[i]) hits++;
+      }
+      tested += cnt;
+      baseHits += (ups > cnt - ups) ? ups : (cnt - ups);
+   }
+   g_ai2Calls  = calls;
+   g_ai2Tested = tested;
+   g_ai2Acc    = (calls > 0) ? 100.0 * hits / calls : 0;
+   g_ai2Base   = (tested > 0) ? 100.0 * baseHits / tested : 50;
+   g_ai2N      = n;
+
+   // 3. now: query = last closed bar; neighbours = labelled bars whose window ended before it
+   int pn = n - 1;
+   while(pn >= 0 && B[pn] + H >= last) pn--;
+   if(pn + 1 < K) { g_ai2Msg = "too few neighbours"; AI2_Ensemble(); return; }
+   ArrayInitialize(x, 0.0);
+   AI_Features(last, x);
+   g_ai2P = AI2_Knn(F, Y, x, pn, K, bd, by, nUp, nFound);
+   g_ai2NbUp = nUp;
+   g_ai2NbN  = nFound;
+   g_ai2KVote = (g_ai2P >= 0.5 + InpAIMinEdge) ? 1 : (g_ai2P <= 0.5 - InpAIMinEdge ? -1 : 0);
+   g_ai2Ok  = true;
+   g_ai2Msg = "ok";
+   AI2_Ensemble();
+}
+
+// rows for the hub's AI panel (same arrays as Hub_AIPanel); returns the new row count
+int AI2_Rows(string &k[], string &v[], color &c[], int n)
+{
+   if(ArraySize(k) < n + 12 || ArraySize(v) < n + 12 || ArraySize(c) < n + 12)
+   {
+      ArrayResize(k, n + 12);
+      ArrayResize(v, n + 12);
+      ArrayResize(c, n + 12);
+   }
+   color txt = C'200,205,215', gr = C'38,166,154', rd = C'239,83,80';
+   k[n] = "AI 2  (k-NN, Lorentzian distance)"; v[n] = ""; c[n] = clrGold; n++;
+   if(!g_ai2Ok) { k[n] = "Status"; v[n] = g_ai2Msg; c[n] = clrSilver; n++; }
+   else
+   {
+      k[n] = "k-NN: P(up)";
+      v[n] = StringFormat("%.0f%%  (%d of %d neighbours up)", 100 * g_ai2P, g_ai2NbUp, g_ai2NbN);
+      c[n] = (g_ai2KVote > 0) ? gr : (g_ai2KVote < 0 ? rd : clrSilver); n++;
+      k[n] = "Labels"; v[n] = StringFormat("triple barrier +/-%.1f ATR, %d bars", InpAIATR, InpAIHorizon); c[n] = txt; n++;
+      k[n] = "Walk-forward test"; v[n] = StringFormat("%.1f%% right on %d calls", g_ai2Acc, g_ai2Calls);
+      c[n] = (g_ai2Acc > g_ai2Base + 2) ? gr : clrKhaki; n++;
+      k[n] = "Majority baseline"; v[n] = StringFormat("%.1f%%  (edge %+.1f%%)", g_ai2Base, g_ai2Acc - g_ai2Base); c[n] = txt; n++;
+   }
+   if(g_ai2Vote != HUB_NA)
+   {
+      k[n] = "ENSEMBLE P(up)";
+      v[n] = StringFormat("%.0f%%  (LR w %.0f%% / kNN w %.0f%%)", 100 * g_ai2Ens, 100 * g_ai2W1, 100 * g_ai2W2);
+      c[n] = (g_ai2Vote > 0) ? gr : (g_ai2Vote < 0 ? rd : clrSilver); n++;
+   }
+   return n;
+}
+
+// short text for the hub's info line ("" when not ready)
+string AI2_Text()
+{
+   if(!g_ai2Ok) return "";
+   return StringFormat("  kNN: %.0f%% up  ens: %.0f%%", 100 * g_ai2P, 100 * g_ai2Ens);
+}
+
+// accessor for code placed before this file (globals must be declared before use)
+void AI2_Get(bool &ok, double &pKnn, double &pEns, double &acc, double &bas, int &calls, int &nLab, int &vote, string &msg)
+{
+   ok = g_ai2Ok; pKnn = g_ai2P; pEns = g_ai2Ens; acc = g_ai2Acc; bas = g_ai2Base;
+   calls = g_ai2Calls; nLab = g_ai2N; vote = g_ai2Vote; msg = g_ai2Msg;
 }

@@ -130,6 +130,8 @@ double g_dOpen = 0, g_wOpen = 0, g_mOpen = 0;
 double g_P = 0, g_R1 = 0, g_R2 = 0, g_R3 = 0, g_S1 = 0, g_S2 = 0, g_S3 = 0;
 SIB    g_ib[];
 int    g_ibUp = 0, g_ibDn = 0, g_ibBoth = 0, g_ibNone = 0;
+bool   g_ibToday = false;     // last IB belongs to the current New York day
+int    g_retry = 0;           // timer retries while M5 / D1 history is still loading
 double g_fixRev = 0; int g_fixN = 0;
 int    g_tsmom = 0, g_regime = 0, g_donch = 0, g_cta = 0;
 string g_imSym = ""; bool g_imOk = false; double g_imCorr = 0; int g_imTrend = 0;
@@ -205,35 +207,50 @@ void Box(datetime t1, double p1, datetime t2, double p2, color c)
 //==================================================================
 // TIME ZONES (server <-> New York <-> UTC <-> London)
 //==================================================================
+datetime BkMkDate(int y, int mo, int dd)
+{
+   MqlDateTime s;
+   ZeroMemory(s);
+   s.year = y; s.mon = mo; s.day = dd;
+   return StructToTime(s);
+}
+
+// day of month of the nth Sunday (nth >= 1) of y/mo
+int BkNthSunday(int y, int mo, int nth)
+{
+   MqlDateTime s;
+   TimeToStruct(BkMkDate(y, mo, 1), s);
+   return 1 + (7 - s.day_of_week) % 7 + 7 * (nth - 1);
+}
+
+// day of month of the last Sunday of a 31-day month (March, October)
+int BkLastSunday31(int y, int mo)
+{
+   MqlDateTime s;
+   TimeToStruct(BkMkDate(y, mo, 31), s);
+   return 31 - s.day_of_week;
+}
+
+// US daylight saving: 2nd Sunday of March 02:00 EST (07:00 UTC) to 1st Sunday of November 02:00 EDT (06:00 UTC)
 bool USDST(datetime utc)
 {
    MqlDateTime d;
    TimeToStruct(utc, d);
    if(d.mon < 3 || d.mon > 11) return false;
    if(d.mon > 3 && d.mon < 11) return true;
-   MqlDateTime f;
-   f.year = d.year; f.mon = d.mon; f.day = 1; f.hour = 0; f.min = 0; f.sec = 0;
-   MqlDateTime fs;
-   TimeToStruct(StructToTime(f), fs);
-   int firstSun = 1 + (7 - fs.day_of_week) % 7;
-   if(d.mon == 3) return d.day >= firstSun + 7;
-   return d.day < firstSun;
+   if(d.mon == 3) return utc >= BkMkDate(d.year, 3, BkNthSunday(d.year, 3, 2)) + 7 * 3600;
+   return utc < BkMkDate(d.year, 11, BkNthSunday(d.year, 11, 1)) + 6 * 3600;
 }
 
-// UK summer time: last Sunday of March to last Sunday of October
+// UK summer time: last Sunday of March 01:00 UTC to last Sunday of October 01:00 UTC
 bool UKDST(datetime utc)
 {
    MqlDateTime d;
    TimeToStruct(utc, d);
    if(d.mon < 3 || d.mon > 10) return false;
    if(d.mon > 3 && d.mon < 10) return true;
-   MqlDateTime f;
-   f.year = d.year; f.mon = d.mon; f.day = 31; f.hour = 0; f.min = 0; f.sec = 0;
-   MqlDateTime fs;
-   TimeToStruct(StructToTime(f), fs);
-   int lastSun = 31 - fs.day_of_week;
-   if(d.mon == 3) return d.day >= lastSun;
-   return d.day < lastSun;
+   if(d.mon == 3) return utc >= BkMkDate(d.year, 3, BkLastSunday31(d.year, 3)) + 3600;
+   return utc < BkMkDate(d.year, 10, BkLastSunday31(d.year, 10)) + 3600;
 }
 
 datetime ToNY(datetime srv)
@@ -264,32 +281,43 @@ datetime LondonToServer(datetime dayUTC, int hh, int mm)
 //==================================================================
 // COMPUTE
 //==================================================================
+// EMA of a[from..to] (oldest first), seeded with the SMA of the first 'len' values
 double EMA(const double &a[], int from, int to, int len)
 {
-   double k = 2.0 / (len + 1), e = a[from];
-   for(int i = from + 1; i <= to; i++) e = a[i] * k + e * (1 - k);
+   int sz = ArraySize(a);
+   if(sz <= 0) return 0.0;
+   from = IMax(0, IMin(from, sz - 1));
+   to   = IMax(from, IMin(to, sz - 1));
+   len  = IMax(1, len);
+   int seed = IMin(from + len - 1, to);
+   double e = 0.0;
+   for(int i = from; i <= seed; i++) e += a[i];
+   e /= (seed - from + 1);
+   double k = 2.0 / (len + 1.0);
+   for(int i = seed + 1; i <= to; i++) e = a[i] * k + e * (1.0 - k);
    return e;
 }
 
 void ComputeDaily()
 {
    MqlRates d[];
-   int n = CopyRates(_Symbol, PERIOD_D1, 0, MathMax(InpTSMOMDays, 260) + 5, d);
+   int adrN = IMax(1, InpADRDays);
+   int n = CopyRates(_Symbol, PERIOD_D1, 0, IMax(InpTSMOMDays, 260) + 5, d);
    g_adr = 0;
-   if(n < InpADRDays + 2) return;
+   if(n < adrN + 2) return;
    double s = 0;
-   for(int i = n - 1 - InpADRDays; i < n - 1; i++) s += d[i].high - d[i].low;
-   g_adr = s / InpADRDays;
+   for(int i = n - 1 - adrN; i < n - 1; i++) s += d[i].high - d[i].low;
+   g_adr = s / adrN;
    double th = d[n - 1].high, tl = d[n - 1].low;
    g_adrUsed = (g_adr > 0) ? 100.0 * (th - tl) / g_adr : 0;
    g_adrHi = tl + g_adr;
    g_adrLo = th - g_adr;
    int ex = 0, cnt = 0;
-   for(int i = MathMax(InpADRDays, n - 1 - InpStatDays); i < n - 1; i++)
+   for(int i = IMax(adrN, n - 1 - InpStatDays); i < n - 1; i++)
    {
       double a = 0;
-      for(int k = i - InpADRDays; k < i; k++) a += d[k].high - d[k].low;
-      a /= InpADRDays;
+      for(int k = i - adrN; k < i; k++) a += d[k].high - d[k].low;
+      a /= adrN;
       cnt++;
       if(d[i].high - d[i].low > a) ex++;
    }
@@ -308,11 +336,11 @@ void ComputeDaily()
    double cl[];
    ArrayResize(cl, n);
    for(int i = 0; i < n; i++) cl[i] = d[i].close;
-   int lb = MathMin(InpTSMOMDays, n - 2);
+   int lb = IMax(1, IMin(InpTSMOMDays, n - 2));
    g_tsmom = (cl[n - 1] > cl[n - 1 - lb]) ? 1 : -1;
    if(n >= 210) g_regime = (EMA(cl, 0, n - 1, 50) > EMA(cl, 0, n - 1, 200)) ? 1 : -1; else g_regime = 0;
    double hh = -DBL_MAX, ll = DBL_MAX;
-   for(int i = MathMax(0, n - 1 - InpDonchian); i < n - 1; i++) { hh = MathMax(hh, d[i].high); ll = MathMin(ll, d[i].low); }
+   for(int i = IMax(0, n - 1 - IMax(1, InpDonchian)); i < n - 1; i++) { hh = MathMax(hh, d[i].high); ll = MathMin(ll, d[i].low); }
    g_donch = (cl[n - 1] > (hh + ll) / 2.0) ? 1 : -1;
    int sum = g_tsmom + g_regime + g_donch;
    g_cta = (sum >= 2) ? 1 : (sum <= -2 ? -1 : 0);
@@ -322,20 +350,22 @@ void ComputeIB()
 {
    ArrayResize(g_ib, 0);
    g_ibUp = g_ibDn = g_ibBoth = g_ibNone = 0;
+   g_ibToday = false;
    MqlRates r[];
    int n = CopyRates(_Symbol, PERIOD_M5, 0, InpStatDays * 288 + 300, r);
    if(n < 300) return;
    int cur = -1;
-   long curDay = -1;
+   long curDay = -1, ibDay = -1;
+   int s0 = InpIBStartNY * 60;
    for(int i = 0; i < n; i++)
    {
       datetime ny = ToNY(r[i].time);
-      long day = (long)(ny / 86400);
+      long day = (long)ny / 86400;
       MqlDateTime d;
       TimeToStruct(ny, d);
-      int mins = d.hour * 60 + d.min, s0 = InpIBStartNY * 60;
       if(d.day_of_week == 0 || d.day_of_week == 6) continue;
-      if(day != curDay)
+      int mins = d.hour * 60 + d.min;
+      if(day != curDay)                     // new New York day: no IB yet
       {
          curDay = day;
          cur = -1;
@@ -347,6 +377,7 @@ void ComputeIB()
             cur = ArraySize(g_ib);
             ArrayResize(g_ib, cur + 1, 64);
             g_ib[cur].t0 = r[i].time; g_ib[cur].hi = r[i].high; g_ib[cur].lo = r[i].low; g_ib[cur].brk = 0;
+            ibDay = day;
          }
          g_ib[cur].t1 = r[i].time + 300;
          g_ib[cur].hi = MathMax(g_ib[cur].hi, r[i].high);
@@ -364,7 +395,10 @@ void ComputeIB()
       }
    }
    int m = ArraySize(g_ib);
-   for(int i = 0; i < m - 1; i++)       // completed days only
+   long today = (long)ToNY(r[n - 1].time) / 86400;
+   g_ibToday = (m > 0 && ibDay == today);
+   int done = g_ibToday ? m - 1 : m;    // completed days only (today's session is still running)
+   for(int i = 0; i < done; i++)
    {
       if(g_ib[i].brk == 1) g_ibUp++;
       else if(g_ib[i].brk == -1) g_ibDn++;
@@ -372,6 +406,9 @@ void ComputeIB()
       else g_ibNone++;
    }
 }
+
+// price at time t: open of the bar starting at t, else close of the last bar before t
+double BkPxAt(const MqlRates &r[], int i, datetime t) { return (r[i].time == t) ? r[i].open : r[i].close; }
 
 // how often the move into the 4pm London fix reverses in the 30 minutes after it
 void ComputeFixStats()
@@ -390,7 +427,8 @@ void ComputeFixStats()
       datetime tf = LondonToServer(day, 16, 0);
       int i0 = iBarShiftArr(r, n, tf - 1800), i1 = iBarShiftArr(r, n, tf), i2 = iBarShiftArr(r, n, tf + 1800);
       if(i0 < 0 || i1 < 0 || i2 < 0 || i1 <= i0 || i2 <= i1) continue;
-      double pre = r[i1].close - r[i0].close, post = r[i2].close - r[i1].close;
+      double p0 = BkPxAt(r, i0, tf - 1800), p1 = BkPxAt(r, i1, tf), p2 = BkPxAt(r, i2, tf + 1800);
+      double pre = p1 - p0, post = p2 - p1;     // 15:30 -> 16:00 and 16:00 -> 16:30 London
       if(MathAbs(pre) < _Point * 10) continue;
       cnt++;
       if(pre * post < 0 && MathAbs(post) > 0.3 * MathAbs(pre)) rev++;
@@ -399,10 +437,12 @@ void ComputeFixStats()
    g_fixRev = (cnt > 0) ? 100.0 * rev / cnt : 0;
 }
 
+// index of the last bar with time <= t (r[] oldest first); -1 outside the data, in the forming bar or in a gap
 int iBarShiftArr(const MqlRates &r[], int n, datetime t)
 {
+   if(n <= 0 || n > ArraySize(r)) return -1;
+   if(t < r[0].time || t > r[n - 1].time) return -1;
    int lo = 0, hi = n - 1;
-   if(t < r[0].time || t > r[n - 1].time + 300) return -1;
    while(lo < hi)
    {
       int mid = (lo + hi + 1) / 2;
@@ -426,22 +466,36 @@ void ComputeIntermarket()
       }
    }
    if(g_imSym == "" || g_imSym == _Symbol) return;
-   SymbolSelect(g_imSym, true);
+   if(!SymbolSelect(g_imSym, true)) return;
+   int bars = IMax(InpIMBars, 10);
+   MqlRates qa[], qb[];
+   int na = CopyRates(g_imSym, (ENUM_TIMEFRAMES)_Period, 0, bars + 1, qa);
+   int nb = CopyRates(_Symbol, (ENUM_TIMEFRAMES)_Period, 0, bars + 1, qb);
+   if(na < bars || nb < bars) return;
+   // align both series on identical bar times (arrays are oldest first)
    double a[], b[];
-   int na = CopyClose(g_imSym, (ENUM_TIMEFRAMES)_Period, 0, InpIMBars + 1, a);
-   int nb = CopyClose(_Symbol, (ENUM_TIMEFRAMES)_Period, 0, InpIMBars + 1, b);
-   if(na < InpIMBars || nb < InpIMBars) return;
-   int n = MathMin(na, nb);
+   ArrayResize(a, IMin(na, nb)); ArrayResize(b, IMin(na, nb));
+   int n = 0, ia = 0, jb = 0;
+   while(ia < na && jb < nb)
+   {
+      if(qa[ia].time == qb[jb].time) { a[n] = qa[ia].close; b[n] = qb[jb].close; n++; ia++; jb++; }
+      else if(qa[ia].time < qb[jb].time) ia++;
+      else jb++;
+   }
+   if(n < 10) return;
    double ma = 0, mb = 0;
    double ra[], rb[];
    ArrayResize(ra, n - 1); ArrayResize(rb, n - 1);
-   for(int i = 1; i < n; i++) { ra[i - 1] = a[na - n + i] - a[na - n + i - 1]; rb[i - 1] = b[nb - n + i] - b[nb - n + i - 1]; ma += ra[i - 1]; mb += rb[i - 1]; }
+   for(int i = 1; i < n; i++) { ra[i - 1] = a[i] - a[i - 1]; rb[i - 1] = b[i] - b[i - 1]; ma += ra[i - 1]; mb += rb[i - 1]; }
    ma /= (n - 1); mb /= (n - 1);
    double sab = 0, saa = 0, sbb = 0;
    for(int i = 0; i < n - 1; i++) { sab += (ra[i] - ma) * (rb[i] - mb); saa += (ra[i] - ma) * (ra[i] - ma); sbb += (rb[i] - mb) * (rb[i] - mb); }
    g_imCorr = (saa > 0 && sbb > 0) ? sab / MathSqrt(saa * sbb) : 0;
-   double e = EMA(a, 0, na - 1, 20);
-   g_imTrend = (a[na - 1] > e) ? 1 : -1;
+   double ca[];
+   ArrayResize(ca, na);
+   for(int i = 0; i < na; i++) ca[i] = qa[i].close;
+   double e = EMA(ca, 0, na - 1, 20);
+   g_imTrend = (ca[na - 1] > e) ? 1 : -1;
    g_imOk = true;
 }
 
@@ -459,17 +513,19 @@ void ComputeSeasonality()
    {
       MqlDateTime d;
       TimeToStruct(r[i].time, d);
+      if(r[i].open <= 0) continue;
       double ret = (r[i].close - r[i].open) / r[i].open * 10000.0;     // basis points
       g_hrMean[d.hour] += ret; s2[d.hour] += ret * ret; g_hrN[d.hour]++;
       g_dwMean[d.day_of_week] += ret; g_dwN[d.day_of_week]++;
    }
    for(int h = 0; h < 24; h++)
    {
-      if(g_hrN[h] < 10) continue;
+      if(g_hrN[h] <= 0) continue;
       double m = g_hrMean[h] / g_hrN[h];
-      double var = s2[h] / g_hrN[h] - m * m;
-      g_hrMean[h] = m;
-      g_hrT[h] = (var > 0) ? m / MathSqrt(var / g_hrN[h]) : 0;
+      g_hrMean[h] = m;                                   // mean for every hour (not a raw sum)
+      if(g_hrN[h] < 10) continue;                        // too few samples for a t-test
+      double vr = (s2[h] - g_hrN[h] * m * m) / (g_hrN[h] - 1);   // sample variance
+      g_hrT[h] = (vr > 0) ? m / MathSqrt(vr / g_hrN[h]) : 0;
    }
    for(int k = 0; k < 7; k++) if(g_dwN[k] > 0) g_dwMean[k] /= g_dwN[k];
    MqlDateTime now;
@@ -499,7 +555,7 @@ void ComputeVote()
       g_voteWhy += g_imSym + (g_imTrend > 0 ? " rising; " : " falling; ");
    }
    int n = ArraySize(g_ib);
-   if(n > 0 && g_t[g_total - 1] >= g_ib[n - 1].t1)
+   if(n > 0 && g_ibToday && TimeCurrent() >= g_ib[n - 1].t1)     // today's IB, once complete
    {
       if(px > g_ib[n - 1].hi) { v++; g_voteWhy += "above IB high; "; }
       if(px < g_ib[n - 1].lo) { v--; g_voteWhy += "below IB low; "; }
@@ -517,15 +573,18 @@ void ComputeVote()
 
 void Compute()
 {
-   g_srvOff = (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 3600.0) * 3600;
+   g_srvOff = (long)MathRound((double)((long)TimeTradeServer() - (long)TimeGMT()) / 3600.0) * 3600;
    ComputeDaily();
    ComputeIB();
    ComputeFixStats();
    ComputeIntermarket();
    ComputeSeasonality();
    ComputeVote();
-   ArrayInitialize(BkBuf, EMPTY_VALUE);
-   BkBuf[g_total - 1] = g_vote;
+   if(g_total > 0 && g_total <= ArraySize(BkBuf))
+   {
+      ArrayInitialize(BkBuf, EMPTY_VALUE);
+      BkBuf[g_total - 1] = g_vote;
+   }
 }
 
 //==================================================================
@@ -600,7 +659,7 @@ void DrawAll()
    }
    if(On(T_FIX) && PeriodSeconds() <= 3600)
    {
-      datetime dayUTC = (datetime)(((long)(g_t[g_total - 1] - g_srvOff) / 86400) * 86400);
+      datetime dayUTC = (datetime)((((long)g_t[g_total - 1] - g_srvOff) / 86400) * 86400);
       for(int k = InpDays; k >= 0; k--)
       {
          datetime d = dayUTC - k * 86400;
@@ -625,14 +684,20 @@ void DrawAll()
    }
    if(On(T_RND))
    {
-      double major = (px > 500) ? 100.0 : 1000 * _Point, minor = major / 2.0;
+      double major = (px > 500) ? 100.0 : 1000 * _Point;
       double rng = MathMax(g_adr, 50 * _Point) * 2.0;
-      double first = MathFloor((px - rng) / minor) * minor;
-      for(double lv = first; lv <= px + rng; lv += minor)
+      for(int guard = 0; guard < 12 && major > 0 && 4.0 * rng / major > 40.0; guard++) major *= 10.0;   // max ~40 levels
+      double minor = major / 2.0;
+      if(minor > 0)
       {
-         bool maj = MathAbs(MathMod(lv + major * 0.001, major)) < minor * 0.01;
-         HL(t1, t2, lv, InpRoundColor, maj ? STYLE_SOLID : STYLE_DOT, maj ? 2 : 1);
-         Txt(t1, lv, (maj ? "BIG FIGURE " : "ROUND ") + Px(lv), InpRoundColor, 6, ANCHOR_LEFT_LOWER);
+         long q0 = (long)MathFloor((px - rng) / minor);
+         for(long q = q0; q <= q0 + 60 && q * minor <= px + rng; q++)    // integer steps: no float drift
+         {
+            double lv = NormalizeDouble(q * minor, _Digits);
+            bool maj = (q % 2 == 0);
+            HL(t1, t2, lv, InpRoundColor, maj ? STYLE_SOLID : STYLE_DOT, maj ? 2 : 1);
+            Txt(t1, lv, (maj ? "BIG FIGURE " : "ROUND ") + Px(lv), InpRoundColor, 6, ANCHOR_LEFT_LOWER);
+         }
       }
    }
    ObjectsDeleteAll(0, PFX + "D_");
@@ -652,7 +717,7 @@ int  PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpP
 void DrawButtons()
 {
    int h = 18, gap = 2;
-   int cols = InpPanelRight ? InpBtnCols : NB;
+   int cols = InpPanelRight ? IMax(1, InpBtnCols) : NB;
    int bw = InpPanelRight ? (InpPanelW - gap * (cols - 1)) / cols : 90;
    int x0 = InpPanelRight ? PanelX() : InpBtnX;
    int y0 = InpPanelRight ? InpPanelY : InpBtnY;
@@ -771,7 +836,7 @@ void DrawPanel(double px)
       string st = "inside";
       if(px > g_ib[n - 1].hi) st = "ABOVE IB high";
       if(px < g_ib[n - 1].lo) st = "BELOW IB low";
-      AddRow("Today IB", Px(g_ib[n - 1].lo) + " - " + Px(g_ib[n - 1].hi) + "  " + st, txt, 0);
+      AddRow(g_ibToday ? "Today IB" : "Last IB",Px(g_ib[n - 1].lo) + " - " + Px(g_ib[n - 1].hi) + "  " + st, txt, 0);
       int tot = g_ibUp + g_ibDn + g_ibBoth + g_ibNone;
       AddRow("IB break stats", "up " + Pct(g_ibUp, tot) + " | down " + Pct(g_ibDn, tot) + " | both " + Pct(g_ibBoth, tot) + " | none " + Pct(g_ibNone, tot), txt, 0);
    }
@@ -808,12 +873,13 @@ void DrawPanel(double px)
    for(int k = 1; k <= 5; k++) dw += dn[k] + StringFormat(" %+.1f ", g_dwMean[k]);
    AddRow("Weekday avg (bp/h)", dw, txt, 0);
 
-   int rows = InpPanelRight ? (NB + InpBtnCols - 1) / InpBtnCols : 1;
+   int bc = IMax(1, InpBtnCols);
+   int rows = InpPanelRight ? (NB + bc - 1) / bc : 1;
    int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 380;
    int x = InpPanelRight ? PanelX() : InpBtnX;
    int y = (InpPanelRight ? InpPanelY : InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
+   WrapRows((int)((W - vx - 8) / (IMax(6, InpFontSize) * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -872,8 +938,18 @@ void OnDeinit(const int reason)
 void OnTimer()
 {
    if(g_total < 50) return;
-   ComputeIntermarket();
-   ComputeVote();
+   if((ArraySize(g_ib) == 0 || g_adr <= 0) && g_retry < 30)   // M5 / D1 history was still loading: retry
+   {
+      g_retry++;
+      Compute();
+      DrawAll();
+   }
+   else
+   {
+      ComputeIntermarket();
+      ComputeVote();
+      if(g_total <= ArraySize(BkBuf)) BkBuf[g_total - 1] = g_vote;
+   }
    DrawPanel(g_c[g_total - 1]);
    ChartRedraw();
 }
@@ -909,6 +985,7 @@ int OnCalculate(const int rates_total,
    {
       g_lastBar = time[rates_total - 1];
       g_total = rates_total;
+      g_retry = 0;
       ArrayCopy(g_o, open); ArrayCopy(g_h, high); ArrayCopy(g_l, low);
       ArrayCopy(g_c, close); ArrayCopy(g_t, time);
       Compute();
