@@ -3170,7 +3170,8 @@ void OF_Normalize(double &arr[])
 void OF_Compute()
 {
    int last = OF_g_total - 1;
-   OF_g_start = OF_IMax(OF_InpPivotSlow * 2 + 2, OF_g_total - OF_InpBars);
+   OF_g_start = OF_IMax(OF_InpPivotSlow * 2 + 2, OF_g_total - OF_IMax(1, OF_InpBars));
+   double decayN = (double)OF_IMax(1, OF_InpDecayBars);
    // ATR(14) on window
    double atr = 0; int cnt = 0;
    for(int i = OF_IMax(1, last - 100); i <= last; i++)
@@ -3185,7 +3186,8 @@ void OF_Compute()
    for(int i = OF_g_start; i <= last; i++) { hi = MathMax(hi, OF_g_h[i]); lo = MathMin(lo, OF_g_l[i]); }
    hi += 2 * OF_g_atr; lo -= 2 * OF_g_atr;
    OF_g_bin = (OF_InpBinATR > 0) ? OF_InpBinATR * OF_g_atr : MathMax(1, OF_InpBinPoints) * _Point;
-   if((hi - lo) / OF_g_bin > OF_InpMaxBins) OF_g_bin = (hi - lo) / OF_InpMaxBins;
+   int maxBins = OF_IMax(1, OF_InpMaxBins);
+   if((hi - lo) / OF_g_bin > maxBins) OF_g_bin = (hi - lo) / maxBins;
    OF_g_lo = lo;
    OF_g_nb = (int)MathCeil((hi - lo) / OF_g_bin);
    ArrayResize(OF_g_vol, OF_g_nb); ArrayResize(OF_g_bv, OF_g_nb); ArrayResize(OF_g_sv, OF_g_nb);
@@ -3229,11 +3231,11 @@ void OF_Compute()
    double off = OF_InpStopOffATR * OF_g_atr;
    for(int pass = 0; pass < 2; pass++)
    {
-      int len = (pass == 0) ? OF_InpPivotFast : OF_InpPivotSlow;
+      int len = OF_IMax(1, (pass == 0) ? OF_InpPivotFast : OF_InpPivotSlow);
       double wp = (pass == 0) ? 1.0 : 2.0;
       for(int p = OF_g_start; p <= last - len; p++)
       {
-         double decay = MathExp(-(double)(last - p) / OF_InpDecayBars);
+         double decay = MathExp(-(double)(last - p) / decayN);
          double vf = MathMax(0.5, MathMin(3.0, (double)OF_g_v[p] / avgV));
          if(OF_Pivot(p, len, true))
          {
@@ -3314,7 +3316,7 @@ void OF_Compute()
       {
          double rng = OF_g_h[i] - OF_g_l[i];
          double clv = (rng > 0) ? (OF_g_c[i] - OF_g_l[i]) / rng : 0.5;
-         double v = (double)OF_g_v[i] * MathExp(-(double)(last - i) / OF_InpDecayBars);
+         double v = (double)OF_g_v[i] * MathExp(-(double)(last - i) / decayN);
          double bvol = v * clv, svol = v * (1 - clv);
          double p = (OF_g_h[i] + OF_g_l[i] + OF_g_c[i]) / 3.0;
          for(int k = 0; k < 4; k++)
@@ -3601,8 +3603,9 @@ void OF_RenderCols(int w, int h)
       if(x1 >= w || x2 < 0 || y2 < 0 || y1 >= h) continue;
       if(x2 >= w) x2 = w - 1;
       if(y1 < 0) y1 = 0;
+      if(x1 < 0) x1 = 0;
       if(y2 >= h) y2 = h - 1;
-      if(y2 == y1) y2++;
+      if(y2 == y1 && y2 < h - 1) y2++;
       OF_g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(OF_g_cr[i].c, OF_g_cr[i].a));
    }
    OF_g_cv.FontSet("Arial", -80);
@@ -3690,7 +3693,7 @@ void OF_DrawPendingReal(double px)
       if(rs > 0.02) OF_FillCol(col, p - hw, p + hw, 0.5 - 0.5 * rs, 0.5, OF_InpSellColor, a);
    }
    OF_FillCol(col, lo, hi, 0.5, 0.5, clrGray, 0.6);
-   double pr, v;
+   double pr = 0, v = 0;
    v = OF_OaBiggest(true, true, px, pr);   if(v > 0) OF_TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY LMT " + DoubleToString(v, 1) + "%", OF_InpBuyColor, false, false);
    v = OF_OaBiggest(true, false, px, pr);  if(v > 0) OF_TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY STP " + DoubleToString(v, 1) + "%", OF_InpBuyColor, false, false);
    v = OF_OaBiggest(false, false, px, pr); if(v > 0) OF_TextCol(col, 0.5 - 0.5 * v / mx, pr, "SELL LMT " + DoubleToString(v, 1) + "%", OF_InpSellColor, false, true);
@@ -3934,7 +3937,7 @@ int OF_PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - OF_Inp
 
 void OF_DrawButtons()
 {
-   int cols = OF_InpPanelRight ? OF_InpBtnCols : OF_NBTN;
+   int cols = OF_InpPanelRight ? OF_IMax(1, OF_InpBtnCols) : OF_NBTN;
    int bw   = OF_InpPanelRight ? (OF_InpPanelW - 2 * (cols - 1)) / cols : 80;
    int x0   = OF_InpPanelRight ? OF_PanelX() : OF_InpBtnX;
    int y0   = OF_InpPanelRight ? OF_InpPanelY : OF_InpBtnY;
@@ -4091,7 +4094,7 @@ void OF_DrawPanel(double px)
          double p = OF_g_oaP[i] + OF_g_oaShift;
          if(p < px) { lb += OF_g_oaL[i]; sb += OF_g_oaS[i]; } else { la += OF_g_oaL[i]; sa += OF_g_oaS[i]; }
       }
-      double pr;
+      double pr = 0;
       OF_AddRow("PENDING (OANDA REAL)", "% of client orders, " + TimeToString(OF_g_oaTime, TIME_MINUTES) + " GMT", clrGold);
       OF_OaBiggest(true, true, px, pr);
       OF_AddRow(" Buy limits  below", StringFormat("%.1f%%  max @ %s", lb, OF_Px(pr)), OF_InpBuyColor);
@@ -4118,12 +4121,13 @@ void OF_DrawPanel(double px)
    OF_AddRow("Broker DOM", OF_g_domHas ? "LIVE" : (OF_g_domSub ? "subscribed, empty" : "not provided by broker"), OF_g_domHas ? OF_InpBuyColor : clrDimGray);
    OF_AddRow("Note", "estimates = relative score, not lots", clrDimGray);
 
-   int rows = OF_InpPanelRight ? (OF_BtnCount() + OF_InpBtnCols - 1) / OF_InpBtnCols : 1;
+   int bcols = OF_IMax(1, OF_InpBtnCols);
+   int rows = OF_InpPanelRight ? (OF_BtnCount() + bcols - 1) / bcols : 1;
    int rh = OF_InpFontSize + 7, W = OF_InpPanelRight ? OF_InpPanelW : 380;
    int x  = OF_InpPanelRight ? OF_PanelX() : OF_InpBtnX;
    int y  = (OF_InpPanelRight ? OF_InpPanelY : OF_InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   OF_WrapRows((int)((W - vx - 8) / (OF_InpFontSize * 0.75)));
+   OF_WrapRows((int)((W - vx - 8) / (OF_IMax(1, OF_InpFontSize) * 0.75)));
    string bg = OF_PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -4217,6 +4221,7 @@ void OF_OnBookEvent(const string &symbol)
    {
       OF_g_domLastDraw = now;
       OF_DrawMap();
+      OF_DrawPanel(OF_g_c[OF_g_total - 1]);
       ChartRedraw();
    }
 }

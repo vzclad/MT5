@@ -366,7 +366,8 @@ void Normalize(double &arr[])
 void Compute()
 {
    int last = g_total - 1;
-   g_start = IMax(InpPivotSlow * 2 + 2, g_total - InpBars);
+   g_start = IMax(InpPivotSlow * 2 + 2, g_total - IMax(1, InpBars));
+   double decayN = (double)IMax(1, InpDecayBars);
    // ATR(14) on window
    double atr = 0; int cnt = 0;
    for(int i = IMax(1, last - 100); i <= last; i++)
@@ -381,7 +382,8 @@ void Compute()
    for(int i = g_start; i <= last; i++) { hi = MathMax(hi, g_h[i]); lo = MathMin(lo, g_l[i]); }
    hi += 2 * g_atr; lo -= 2 * g_atr;
    g_bin = (InpBinATR > 0) ? InpBinATR * g_atr : MathMax(1, InpBinPoints) * _Point;
-   if((hi - lo) / g_bin > InpMaxBins) g_bin = (hi - lo) / InpMaxBins;
+   int maxBins = IMax(1, InpMaxBins);
+   if((hi - lo) / g_bin > maxBins) g_bin = (hi - lo) / maxBins;
    g_lo = lo;
    g_nb = (int)MathCeil((hi - lo) / g_bin);
    ArrayResize(g_vol, g_nb); ArrayResize(g_bv, g_nb); ArrayResize(g_sv, g_nb);
@@ -425,11 +427,11 @@ void Compute()
    double off = InpStopOffATR * g_atr;
    for(int pass = 0; pass < 2; pass++)
    {
-      int len = (pass == 0) ? InpPivotFast : InpPivotSlow;
+      int len = IMax(1, (pass == 0) ? InpPivotFast : InpPivotSlow);
       double wp = (pass == 0) ? 1.0 : 2.0;
       for(int p = g_start; p <= last - len; p++)
       {
-         double decay = MathExp(-(double)(last - p) / InpDecayBars);
+         double decay = MathExp(-(double)(last - p) / decayN);
          double vf = MathMax(0.5, MathMin(3.0, (double)g_v[p] / avgV));
          if(Pivot(p, len, true))
          {
@@ -510,7 +512,7 @@ void Compute()
       {
          double rng = g_h[i] - g_l[i];
          double clv = (rng > 0) ? (g_c[i] - g_l[i]) / rng : 0.5;
-         double v = (double)g_v[i] * MathExp(-(double)(last - i) / InpDecayBars);
+         double v = (double)g_v[i] * MathExp(-(double)(last - i) / decayN);
          double bvol = v * clv, svol = v * (1 - clv);
          double p = (g_h[i] + g_l[i] + g_c[i]) / 3.0;
          for(int k = 0; k < 4; k++)
@@ -797,8 +799,9 @@ void RenderCols(int w, int h)
       if(x1 >= w || x2 < 0 || y2 < 0 || y1 >= h) continue;
       if(x2 >= w) x2 = w - 1;
       if(y1 < 0) y1 = 0;
+      if(x1 < 0) x1 = 0;
       if(y2 >= h) y2 = h - 1;
-      if(y2 == y1) y2++;
+      if(y2 == y1 && y2 < h - 1) y2++;
       g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(g_cr[i].c, g_cr[i].a));
    }
    g_cv.FontSet("Arial", -80);
@@ -886,7 +889,7 @@ void DrawPendingReal(double px)
       if(rs > 0.02) FillCol(col, p - hw, p + hw, 0.5 - 0.5 * rs, 0.5, InpSellColor, a);
    }
    FillCol(col, lo, hi, 0.5, 0.5, clrGray, 0.6);
-   double pr, v;
+   double pr = 0, v = 0;
    v = OaBiggest(true, true, px, pr);   if(v > 0) TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY LMT " + DoubleToString(v, 1) + "%", InpBuyColor, false, false);
    v = OaBiggest(true, false, px, pr);  if(v > 0) TextCol(col, 0.5 + 0.5 * v / mx, pr, "BUY STP " + DoubleToString(v, 1) + "%", InpBuyColor, false, false);
    v = OaBiggest(false, false, px, pr); if(v > 0) TextCol(col, 0.5 - 0.5 * v / mx, pr, "SELL LMT " + DoubleToString(v, 1) + "%", InpSellColor, false, true);
@@ -1130,7 +1133,7 @@ int PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW
 
 void DrawButtons()
 {
-   int cols = InpPanelRight ? InpBtnCols : NBTN;
+   int cols = InpPanelRight ? IMax(1, InpBtnCols) : NBTN;
    int bw   = InpPanelRight ? (InpPanelW - 2 * (cols - 1)) / cols : 80;
    int x0   = InpPanelRight ? PanelX() : InpBtnX;
    int y0   = InpPanelRight ? InpPanelY : InpBtnY;
@@ -1287,7 +1290,7 @@ void DrawPanel(double px)
          double p = g_oaP[i] + g_oaShift;
          if(p < px) { lb += g_oaL[i]; sb += g_oaS[i]; } else { la += g_oaL[i]; sa += g_oaS[i]; }
       }
-      double pr;
+      double pr = 0;
       AddRow("PENDING (OANDA REAL)", "% of client orders, " + TimeToString(g_oaTime, TIME_MINUTES) + " GMT", clrGold);
       OaBiggest(true, true, px, pr);
       AddRow(" Buy limits  below", StringFormat("%.1f%%  max @ %s", lb, Px(pr)), InpBuyColor);
@@ -1314,12 +1317,13 @@ void DrawPanel(double px)
    AddRow("Broker DOM", g_domHas ? "LIVE" : (g_domSub ? "subscribed, empty" : "not provided by broker"), g_domHas ? InpBuyColor : clrDimGray);
    AddRow("Note", "estimates = relative score, not lots", clrDimGray);
 
-   int rows = InpPanelRight ? (BtnCount() + InpBtnCols - 1) / InpBtnCols : 1;
+   int bcols = IMax(1, InpBtnCols);
+   int rows = InpPanelRight ? (BtnCount() + bcols - 1) / bcols : 1;
    int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 380;
    int x  = InpPanelRight ? PanelX() : InpBtnX;
    int y  = (InpPanelRight ? InpPanelY : InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
+   WrapRows((int)((W - vx - 8) / (IMax(1, InpFontSize) * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -1413,6 +1417,7 @@ void OnBookEvent(const string &symbol)
    {
       g_domLastDraw = now;
       DrawMap();
+      DrawPanel(g_c[g_total - 1]);
       ChartRedraw();
    }
 }
