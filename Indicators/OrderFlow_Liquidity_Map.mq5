@@ -1,0 +1,932 @@
+//+------------------------------------------------------------------+
+//|                                       OrderFlow_Liquidity_Map.mq5 |
+//|   Where are buyers and sellers waiting - and how many?           |
+//|                                                                  |
+//|   3 data sources (best available is used automatically):        |
+//|   1. ESTIMATED  - works on every broker, no server needed:       |
+//|        - buy stops above swing highs / EQH / PDH / round numbers |
+//|        - sell stops below swing lows / EQL / PDL / round numbers |
+//|        - buy limits below price, sell limits above price         |
+//|          (round numbers, volume-profile HVN, POC, VAL/VAH)       |
+//|        - entry-based stop model (where today's traders put SL)   |
+//|        - swept levels are consumed (liquidity already taken)     |
+//|   2. OANDA ORDER BOOK - real % of client orders per price.       |
+//|        Needs the companion EA "OANDA_OrderBook_Feeder"           |
+//|        (indicators are not allowed to call WebRequest).          |
+//|   3. BROKER DOM - real depth of market, only if your broker      |
+//|        streams it for this symbol (most CFD brokers do not).     |
+//|                                                                  |
+//|   Plus: tick-volume profile (POC / VAH / VAL), estimated delta   |
+//|   and cumulative delta, buttons to toggle every module, panel.   |
+//+------------------------------------------------------------------+
+#property copyright   "vzclad"
+#property version     "1.00"
+#property description "Order-flow / liquidity map: estimated resting buyers & sellers, OANDA order book, DOM, volume profile, delta"
+#property indicator_chart_window
+#property indicator_buffers 4
+#property indicator_plots   4
+#property indicator_label1  "Nearest buyer wall"
+#property indicator_type1   DRAW_NONE
+#property indicator_label2  "Nearest seller wall"
+#property indicator_type2   DRAW_NONE
+#property indicator_label3  "Imbalance (+1 buyers .. -1 sellers)"
+#property indicator_type3   DRAW_NONE
+#property indicator_label4  "Cumulative delta (est.)"
+#property indicator_type4   DRAW_NONE
+
+//==================================================================
+// INPUTS
+//==================================================================
+input group "=== Grid / Window ==="
+input int    InpBars          = 400;   // Bars analysed
+input double InpBinATR        = 0.12;  // Price bin size x ATR (0 = use InpBinPoints)
+input int    InpBinPoints     = 0;     // Fixed bin size in points (if InpBinATR = 0)
+input int    InpMaxBins       = 220;   // Max price rows
+
+input group "=== Volume Profile ==="
+input bool   InpUseM1         = true;  // Build profile from M1 bars (more precise)
+input int    InpVAPercent     = 70;    // Value area %
+
+input group "=== Liquidity Estimator ==="
+input int    InpPivotFast     = 5;     // Fast swing pivot length
+input int    InpPivotSlow     = 20;    // Slow swing pivot length
+input double InpEqTolATR      = 0.10;  // Equal highs/lows tolerance x ATR
+input double InpStopOffATR    = 0.10;  // Stops sit this far beyond a level x ATR
+input int    InpDecayBars     = 200;   // Age decay (bars)
+input double InpSweepKeep     = 0.10;  // Liquidity kept after a level is swept
+input bool   InpEntryModel    = true;  // Entry-based stop / target model
+input double InpRoundMinor    = 0;     // Minor round number step (0 = auto)
+input double InpRoundMajor    = 0;     // Major round number step (0 = auto)
+
+input group "=== Real Data ==="
+input bool   InpUseOanda      = true;  // Read OANDA order book file (from feeder EA)
+input string InpOandaInst     = "";    // OANDA instrument (empty = auto, e.g. XAU_USD)
+input int    InpStaleMin      = 45;    // Mark OANDA data stale after N minutes
+input bool   InpUseDOM        = true;  // Use broker Depth of Market if available
+
+input group "=== Display ==="
+input int    InpHistBars      = 14;    // Histogram max length (bars)
+input int    InpTopLevels     = 3;     // Labelled top levels per side
+input double InpMinShow       = 0.06;  // Hide rows weaker than this fraction of max
+input int    InpBtnX          = 400;   // Buttons / panel X
+input int    InpBtnY          = 20;    // Buttons Y
+input int    InpFontSize      = 8;     // Panel font size
+
+input group "=== Colors ==="
+input color  InpBuyColor      = C'38,166,154';  // Buyers
+input color  InpSellColor     = C'239,83,80';   // Sellers
+input color  InpProfColor     = C'90,100,120';  // Volume profile
+input color  InpPOCColor      = clrGold;        // POC
+
+//==================================================================
+// CONSTANTS / GLOBALS
+//==================================================================
+#define PFX   "OFLOW_"
+#define NBTN  6
+#define T_PROF 0
+#define T_MAP  1
+#define T_OANDA 2
+#define T_DOM  3
+#define T_LVL  4
+#define T_DASH 5
+string g_btnTxt[NBTN] = {"VOL PROFILE","BUY/SELL MAP","OANDA BOOK","BROKER DOM","KEY LEVELS","OF PANEL"};
+bool   g_on[NBTN];
+
+// reason bits
+#define R_SWING 1
+#define R_EQ    2
+#define R_PERIOD 4
+#define R_ROUND 8
+#define R_STOPS 16
+#define R_PROF  32
+
+double BufBuyWall[], BufSellWall[], BufImb[], BufCD[];
+
+double   g_o[], g_h[], g_l[], g_c[];
+long     g_v[];
+datetime g_t[];
+int      g_total = 0, g_start = 0;
+datetime g_lastBar = 0;
+double   g_atr = 0;
+
+int      g_nb = 0;
+double   g_lo = 0, g_bin = 0;
+double   g_vol[], g_bv[], g_sv[];          // profile: total, buy, sell
+double   g_buy[], g_sell[];                // estimated resting liquidity
+int      g_rb[], g_rs[];                   // reason bits
+int      g_poc = -1, g_vah = -1, g_val = -1;
+double   g_deltaWin = 0, g_buyVolWin = 0, g_sellVolWin = 0;
+
+// OANDA
+bool     g_oaOk = false;
+datetime g_oaTime = 0;
+double   g_oaRef = 0, g_oaWidth = 0, g_oaShift = 0;
+double   g_oaP[], g_oaL[], g_oaS[];
+// DOM
+bool     g_domSub = false, g_domHas = false;
+double   g_domP[], g_domV[];
+int      g_domT[];
+ulong    g_domLastDraw = 0;
+
+string   g_dk[]; string g_dv[]; color g_dc[]; int g_dn = 0, g_prevRows = 0;
+int      g_obj = 0;
+
+//==================================================================
+// HELPERS
+//==================================================================
+int    IMax(int a, int b) { return a > b ? a : b; }
+int    IMin(int a, int b) { return a < b ? a : b; }
+string Px(double p)       { return DoubleToString(p, _Digits); }
+datetime FT(int bars)     { return g_t[g_total - 1] + (datetime)(PeriodSeconds() * bars); }
+string NewName()          { g_obj++; return PFX + "o" + IntegerToString(g_obj); }
+double BinPrice(int b)    { return g_lo + (b + 0.5) * g_bin; }
+int    BinOf(double p)    { int b = (int)MathFloor((p - g_lo) / g_bin); return (b < 0 || b >= g_nb) ? -1 : b; }
+
+color Blend(color c, double a)
+{
+   int bg = (int)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
+   int ci = (int)c;
+   int r  = (int)((bg & 0xFF)         + (((ci & 0xFF)         - (bg & 0xFF))         * a));
+   int g  = (int)(((bg >> 8) & 0xFF)  + ((((ci >> 8) & 0xFF)  - ((bg >> 8) & 0xFF))  * a));
+   int b  = (int)(((bg >> 16) & 0xFF) + ((((ci >> 16) & 0xFF) - ((bg >> 16) & 0xFF)) * a));
+   return (color)(r | (g << 8) | (b << 16));
+}
+
+void Box(datetime t1, double p1, datetime t2, double p2, color c)
+{
+   string n = NewName();
+   if(!ObjectCreate(0, n, OBJ_RECTANGLE, 0, t1, p1, t2, p2)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FILL, true);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void HL(datetime t1, datetime t2, double p, color c, ENUM_LINE_STYLE st, int w)
+{
+   string n = NewName();
+   if(!ObjectCreate(0, n, OBJ_TREND, 0, t1, p, t2, p)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   string n = NewName();
+   if(!ObjectCreate(0, n, OBJ_TEXT, 0, t, p)) return;
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+string OandaInst()
+{
+   if(StringLen(InpOandaInst) > 0) return InpOandaInst;
+   string s = _Symbol;
+   StringToUpper(s);
+   if(StringFind(s, "GOLD") == 0) return "XAU_USD";
+   if(StringFind(s, "SILVER") == 0) return "XAG_USD";
+   string letters = "";
+   for(int i = 0; i < StringLen(s) && StringLen(letters) < 6; i++)
+   {
+      ushort ch = StringGetCharacter(s, i);
+      if(ch >= 'A' && ch <= 'Z') letters += ShortToString(ch);
+   }
+   if(StringLen(letters) < 6) return letters;
+   return StringSubstr(letters, 0, 3) + "_" + StringSubstr(letters, 3, 3);
+}
+
+//==================================================================
+// ESTIMATION ENGINE
+//==================================================================
+void AddAt(double &arr[], int &rsn[], double price, double w, int bit)
+{
+   int b = BinOf(price);
+   if(b < 0 || w <= 0) return;
+   arr[b] += w * 0.5;
+   rsn[b] |= bit;
+   if(b > 0)        arr[b - 1] += w * 0.25;
+   if(b < g_nb - 1) arr[b + 1] += w * 0.25;
+}
+
+bool Pivot(int p, int len, bool high)
+{
+   if(p - len < 0 || p + len >= g_total - 1) return false;
+   for(int k = 1; k <= len; k++)
+   {
+      if(high) { if(g_h[p - k] >= g_h[p] || g_h[p + k] > g_h[p]) return false; }
+      else     { if(g_l[p - k] <= g_l[p] || g_l[p + k] < g_l[p]) return false; }
+   }
+   return true;
+}
+
+void Normalize(double &arr[])
+{
+   double mx = 0;
+   for(int i = 0; i < g_nb; i++) mx = MathMax(mx, arr[i]);
+   if(mx <= 0) return;
+   for(int i = 0; i < g_nb; i++) arr[i] /= mx;
+}
+
+void Compute()
+{
+   int last = g_total - 1;
+   g_start = IMax(InpPivotSlow * 2 + 2, g_total - InpBars);
+   // ATR(14) on window
+   double atr = 0; int cnt = 0;
+   for(int i = IMax(1, last - 100); i <= last; i++)
+   {
+      double tr = MathMax(g_h[i] - g_l[i], MathMax(MathAbs(g_h[i] - g_c[i - 1]), MathAbs(g_l[i] - g_c[i - 1])));
+      atr = (cnt == 0) ? tr : (atr * 13.0 + tr) / 14.0; cnt++;
+   }
+   g_atr = MathMax(atr, _Point * 10);
+
+   // grid
+   double hi = -DBL_MAX, lo = DBL_MAX;
+   for(int i = g_start; i <= last; i++) { hi = MathMax(hi, g_h[i]); lo = MathMin(lo, g_l[i]); }
+   hi += 2 * g_atr; lo -= 2 * g_atr;
+   g_bin = (InpBinATR > 0) ? InpBinATR * g_atr : MathMax(1, InpBinPoints) * _Point;
+   if((hi - lo) / g_bin > InpMaxBins) g_bin = (hi - lo) / InpMaxBins;
+   g_lo = lo;
+   g_nb = (int)MathCeil((hi - lo) / g_bin);
+   ArrayResize(g_vol, g_nb); ArrayResize(g_bv, g_nb); ArrayResize(g_sv, g_nb);
+   ArrayResize(g_buy, g_nb); ArrayResize(g_sell, g_nb); ArrayResize(g_rb, g_nb); ArrayResize(g_rs, g_nb);
+   ArrayInitialize(g_vol, 0); ArrayInitialize(g_bv, 0); ArrayInitialize(g_sv, 0);
+   ArrayInitialize(g_buy, 0); ArrayInitialize(g_sell, 0); ArrayInitialize(g_rb, 0); ArrayInitialize(g_rs, 0);
+
+   // ---------- 1. volume profile (+ estimated buy/sell split) ----------
+   bool done = false;
+   if(InpUseM1 && PeriodSeconds() > 60)
+   {
+      MqlRates r[];
+      int n = CopyRates(_Symbol, PERIOD_M1, g_t[g_start], g_t[last] + PeriodSeconds(), r);
+      if(n > 50 && n < 200000)
+      {
+         for(int i = 0; i < n; i++) ProfileBar(r[i].high, r[i].low, r[i].open, r[i].close, (double)r[i].tick_volume);
+         done = true;
+      }
+   }
+   if(!done) for(int i = g_start; i <= last; i++) ProfileBar(g_h[i], g_l[i], g_o[i], g_c[i], (double)g_v[i]);
+   g_buyVolWin = 0; g_sellVolWin = 0;
+   for(int i = 0; i < g_nb; i++) { g_buyVolWin += g_bv[i]; g_sellVolWin += g_sv[i]; }
+   g_deltaWin = g_buyVolWin - g_sellVolWin;
+   ComputeValueArea();
+
+   // ---------- 2. structural liquidity (stops beyond swings) ----------
+   double sufMaxH[], sufMinL[];
+   ArrayResize(sufMaxH, g_total + 1); ArrayResize(sufMinL, g_total + 1);
+   sufMaxH[g_total] = -DBL_MAX; sufMinL[g_total] = DBL_MAX;
+   for(int i = g_total - 1; i >= 0; i--) { sufMaxH[i] = MathMax(sufMaxH[i + 1], g_h[i]); sufMinL[i] = MathMin(sufMinL[i + 1], g_l[i]); }
+
+   double avgV = 0;
+   for(int i = g_start; i <= last; i++) avgV += (double)g_v[i];
+   avgV = MathMax(1.0, avgV / (last - g_start + 1));
+
+   double stB[], stS[];
+   ArrayResize(stB, g_nb); ArrayResize(stS, g_nb);
+   ArrayInitialize(stB, 0); ArrayInitialize(stS, 0);
+   double off = InpStopOffATR * g_atr;
+   for(int pass = 0; pass < 2; pass++)
+   {
+      int len = (pass == 0) ? InpPivotFast : InpPivotSlow;
+      double wp = (pass == 0) ? 1.0 : 2.0;
+      for(int p = g_start; p <= last - len; p++)
+      {
+         double decay = MathExp(-(double)(last - p) / InpDecayBars);
+         double vf = MathMax(0.5, MathMin(3.0, (double)g_v[p] / avgV));
+         if(Pivot(p, len, true))
+         {
+            double lvl = g_h[p];
+            bool swept = sufMaxH[p + 1] > lvl + off;
+            int touches = 1;
+            for(int q = IMax(g_start, p - 150); q < p; q++) if(MathAbs(g_h[q] - lvl) <= InpEqTolATR * g_atr && Pivot(q, InpPivotFast, true)) touches++;
+            double w = wp * MathSqrt(touches) * vf * decay * (swept ? InpSweepKeep : 1.0);
+            AddAt(stB, g_rb, lvl + off, w, touches > 1 ? (R_SWING | R_EQ) : R_SWING);   // buy stops above high
+            AddAt(stS, g_rs, lvl, 0.4 * w, R_SWING);                                       // sell limits at high
+         }
+         if(Pivot(p, len, false))
+         {
+            double lvl = g_l[p];
+            bool swept = sufMinL[p + 1] < lvl - off;
+            int touches = 1;
+            for(int q = IMax(g_start, p - 150); q < p; q++) if(MathAbs(g_l[q] - lvl) <= InpEqTolATR * g_atr && Pivot(q, InpPivotFast, false)) touches++;
+            double w = wp * MathSqrt(touches) * vf * decay * (swept ? InpSweepKeep : 1.0);
+            AddAt(stS, g_rs, lvl - off, w, touches > 1 ? (R_SWING | R_EQ) : R_SWING);  // sell stops below low
+            AddAt(stB, g_rb, lvl, 0.4 * w, R_SWING);                                      // buy limits at low
+         }
+      }
+   }
+   // previous day / week extremes
+   ENUM_TIMEFRAMES ptf[2] = {PERIOD_D1, PERIOD_W1};
+   double pw[2] = {2.5, 3.0};
+   for(int k = 0; k < 2; k++)
+   {
+      if(PeriodSeconds(ptf[k]) <= PeriodSeconds()) continue;
+      double h = iHigh(_Symbol, ptf[k], 1), l = iLow(_Symbol, ptf[k], 1);
+      double ch = iHigh(_Symbol, ptf[k], 0), cl = iLow(_Symbol, ptf[k], 0);
+      if(h <= 0) continue;
+      AddAt(stB, g_rb, h + off, pw[k] * (ch > h + off ? InpSweepKeep : 1.0), R_PERIOD);
+      AddAt(stS, g_rs, l - off, pw[k] * (cl < l - off ? InpSweepKeep : 1.0), R_PERIOD);
+   }
+
+   // ---------- 3. round numbers (limits at, stops beyond) ----------
+   double rnd[], rnS[];
+   ArrayResize(rnd, g_nb); ArrayResize(rnS, g_nb);
+   ArrayInitialize(rnd, 0); ArrayInitialize(rnS, 0);
+   double px = g_c[last];
+   double minor = InpRoundMinor, major = InpRoundMajor;
+   if(minor <= 0)
+   {
+      minor = MathPow(10, MathFloor(MathLog10(g_atr * 4)));
+      major = minor * 5;
+   }
+   else if(major <= 0) major = minor * 5;
+   double first = MathCeil(g_lo / minor) * minor;
+   for(double lv = first; lv < g_lo + g_nb * g_bin; lv += minor)
+   {
+      bool isMajor = MathAbs(MathMod(lv + major * 0.001, major)) < minor * 0.01;
+      double w = isMajor ? 2.0 : 0.8;
+      double so = 0.05 * g_atr;
+      if(lv > px)
+      {
+         AddAt(rnS, g_rs, lv, w, R_ROUND);           // sell limits / long TPs at the level
+         AddAt(rnd, g_rb, lv + so, 0.7 * w, R_ROUND); // buy stops just above
+      }
+      else
+      {
+         AddAt(rnd, g_rb, lv, w, R_ROUND);           // buy limits / short TPs
+         AddAt(rnS, g_rs, lv - so, 0.7 * w, R_ROUND);// sell stops just below
+      }
+   }
+
+   // ---------- 4. entry-based stop / target model ----------
+   double enB[], enS[];
+   ArrayResize(enB, g_nb); ArrayResize(enS, g_nb);
+   ArrayInitialize(enB, 0); ArrayInitialize(enS, 0);
+   if(InpEntryModel)
+   {
+      double kk[4] = {0.5, 1.0, 1.5, 2.0};
+      double ss[4] = {0.15, 0.35, 0.30, 0.20};
+      for(int i = g_start; i < last; i++)
+      {
+         double rng = g_h[i] - g_l[i];
+         double clv = (rng > 0) ? (g_c[i] - g_l[i]) / rng : 0.5;
+         double v = (double)g_v[i] * MathExp(-(double)(last - i) / InpDecayBars);
+         double bvol = v * clv, svol = v * (1 - clv);
+         double p = (g_h[i] + g_l[i] + g_c[i]) / 3.0;
+         for(int k = 0; k < 4; k++)
+         {
+            double ls = p - kk[k] * g_atr;   // long stop = sell order
+            double sh = p + kk[k] * g_atr;   // short stop = buy order
+            if(sufMinL[i + 1] > ls) AddAt(enS, g_rs, ls, bvol * ss[k], R_STOPS);
+            if(sufMaxH[i + 1] < sh) AddAt(enB, g_rb, sh, svol * ss[k], R_STOPS);
+            double ltp = p + 2 * kk[k] * g_atr, stp = p - 2 * kk[k] * g_atr;   // 1:2 targets
+            if(sufMaxH[i + 1] < ltp) AddAt(enS, g_rs, ltp, 0.5 * bvol * ss[k], R_STOPS);
+            if(sufMinL[i + 1] > stp) AddAt(enB, g_rb, stp, 0.5 * svol * ss[k], R_STOPS);
+         }
+      }
+   }
+
+   // ---------- 5. profile-based limit interest ----------
+   double pf[];
+   ArrayResize(pf, g_nb);
+   ArrayCopy(pf, g_vol);
+   Normalize(pf);
+
+   // ---------- combine ----------
+   Normalize(stB); Normalize(stS); Normalize(rnd); Normalize(rnS); Normalize(enB); Normalize(enS);
+   for(int i = 0; i < g_nb; i++)
+   {
+      double p = BinPrice(i);
+      g_buy[i]  = 0.40 * stB[i] + 0.20 * rnd[i] + 0.30 * enB[i];
+      g_sell[i] = 0.40 * stS[i] + 0.20 * rnS[i] + 0.30 * enS[i];
+      if(p < px) { g_buy[i]  += 0.10 * pf[i]; if(pf[i] > 0.6) g_rb[i] |= R_PROF; }
+      else       { g_sell[i] += 0.10 * pf[i]; if(pf[i] > 0.6) g_rs[i] |= R_PROF; }
+   }
+
+   // ---------- buffers ----------
+   ArrayInitialize(BufCD, EMPTY_VALUE);
+   double cd = 0;
+   for(int i = g_start; i <= last; i++)
+   {
+      double rng = g_h[i] - g_l[i];
+      double clv = (rng > 0) ? (g_c[i] - g_l[i]) / rng : 0.5;
+      cd += (double)g_v[i] * (2 * clv - 1);
+      BufCD[i] = cd;
+   }
+   int bw = StrongestNear(true, px), sw = StrongestNear(false, px);
+   BufBuyWall[last]  = (bw >= 0) ? BinPrice(bw) : EMPTY_VALUE;
+   BufSellWall[last] = (sw >= 0) ? BinPrice(sw) : EMPTY_VALUE;
+   BufImb[last] = Imbalance(px, 2.0);
+}
+
+void ProfileBar(double h, double l, double o, double c, double v)
+{
+   if(v <= 0) return;
+   int b1 = BinOf(l), b2 = BinOf(h);
+   if(b1 < 0) b1 = 0;
+   if(b2 < 0) b2 = g_nb - 1;
+   if(b2 < b1) return;
+   double rng = h - l;
+   double clv = (rng > 0) ? (c - l) / rng : 0.5;
+   double per = v / (b2 - b1 + 1);
+   for(int b = b1; b <= b2; b++) { g_vol[b] += per; g_bv[b] += per * clv; g_sv[b] += per * (1 - clv); }
+}
+
+void ComputeValueArea()
+{
+   g_poc = -1;
+   double tot = 0, mx = 0;
+   for(int i = 0; i < g_nb; i++) { tot += g_vol[i]; if(g_vol[i] > mx) { mx = g_vol[i]; g_poc = i; } }
+   if(g_poc < 0) { g_vah = g_val = -1; return; }
+   double acc = g_vol[g_poc];
+   int up = g_poc, dn = g_poc;
+   while(acc < tot * InpVAPercent / 100.0 && (up < g_nb - 1 || dn > 0))
+   {
+      double vu = (up < g_nb - 1) ? g_vol[up + 1] + (up < g_nb - 2 ? g_vol[up + 2] : 0) : -1;
+      double vd = (dn > 0) ? g_vol[dn - 1] + (dn > 1 ? g_vol[dn - 2] : 0) : -1;
+      if(vu >= vd) { up = IMin(up + 2, g_nb - 1); acc += vu; }
+      else         { dn = IMax(dn - 2, 0);        acc += vd; }
+   }
+   g_vah = up; g_val = dn;
+}
+
+int StrongestNear(bool buyers, double px)
+{
+   int best = -1; double bv = 0;
+   for(int i = 0; i < g_nb; i++)
+   {
+      double p = BinPrice(i);
+      if(MathAbs(p - px) > 5 * g_atr) continue;
+      double v = buyers ? g_buy[i] : g_sell[i];
+      if(v > bv) { bv = v; best = i; }
+   }
+   return best;
+}
+
+double Imbalance(double px, double rangeATR)
+{
+   double b = 0, s = 0;
+   for(int i = 0; i < g_nb; i++)
+   {
+      if(MathAbs(BinPrice(i) - px) > rangeATR * g_atr) continue;
+      b += g_buy[i]; s += g_sell[i];
+   }
+   return (b + s > 0) ? (b - s) / (b + s) : 0.0;
+}
+
+string Reasons(int bits)
+{
+   string r = "";
+   if(bits & R_EQ)          r += "EQ ";
+   else if(bits & R_SWING)  r += "Swing ";
+   if(bits & R_PERIOD)      r += "PDH/PDL ";
+   if(bits & R_ROUND)       r += "Round# ";
+   if(bits & R_STOPS)       r += "Stops ";
+   if(bits & R_PROF)        r += "HVN ";
+   return r;
+}
+
+//==================================================================
+// OANDA FILE  (written by OANDA_OrderBook_Feeder EA)
+//==================================================================
+bool LoadOanda()
+{
+   g_oaOk = false;
+   string fn = "OFLM\\" + OandaInst() + "_orderbook.csv";
+   if(!FileIsExist(fn, FILE_COMMON)) return false;
+   int h = FileOpen(fn, FILE_READ | FILE_CSV | FILE_COMMON | FILE_ANSI, ',');
+   if(h == INVALID_HANDLE) return false;
+   g_oaTime  = (datetime)(long)FileReadNumber(h);
+   g_oaRef   = FileReadNumber(h);
+   g_oaWidth = FileReadNumber(h);
+   ArrayResize(g_oaP, 0); ArrayResize(g_oaL, 0); ArrayResize(g_oaS, 0);
+   int n = 0;
+   while(!FileIsEnding(h) && n < 2000)
+   {
+      double p = FileReadNumber(h), lp = FileReadNumber(h), sp = FileReadNumber(h);
+      if(p <= 0) continue;
+      ArrayResize(g_oaP, n + 1); ArrayResize(g_oaL, n + 1); ArrayResize(g_oaS, n + 1);
+      g_oaP[n] = p; g_oaL[n] = lp; g_oaS[n] = sp; n++;
+   }
+   FileClose(h);
+   if(n == 0 || g_oaRef <= 0) return false;
+   // re-anchor OANDA prices to this broker's quote at snapshot time
+   int sh = iBarShift(_Symbol, PERIOD_M1, g_oaTime, false);
+   double brk = (sh >= 0) ? iClose(_Symbol, PERIOD_M1, sh) : 0;
+   g_oaShift = (brk > 0 && MathAbs(brk - g_oaRef) < 0.01 * g_oaRef) ? brk - g_oaRef : 0.0;
+   g_oaOk = true;
+   return true;
+}
+
+//==================================================================
+// DRAWING
+//==================================================================
+void DrawColumn(int col, string title, const double &val[], int nbins, color c, bool isBuyCol)
+{
+   int base = 2 + col * (InpHistBars + 3);
+   double mx = 0;
+   for(int i = 0; i < nbins; i++) mx = MathMax(mx, val[i]);
+   if(mx <= 0) return;
+   double top = -DBL_MAX;
+   for(int i = 0; i < nbins; i++)
+   {
+      double r = val[i] / mx;
+      if(r < InpMinShow) continue;
+      double p = BinPrice(i);
+      int len = IMax(1, (int)MathRound(r * InpHistBars));
+      Box(FT(base), p - g_bin * 0.45, FT(base + len), p + g_bin * 0.45, Blend(c, 0.25 + 0.65 * r));
+      top = MathMax(top, p);
+   }
+   if(top > -DBL_MAX) Txt(FT(base), top + 2 * g_bin, title, c, 7, ANCHOR_LEFT_LOWER);
+}
+
+void DrawMap()
+{
+   ObjectsDeleteAll(0, PFX + "o");
+   g_obj = 0;
+   if(g_total < 50 || g_nb <= 0) return;
+   int last = g_total - 1;
+   double px = g_c[last];
+   int col = 0;
+
+   if(g_on[T_MAP])
+   {
+      DrawColumn(col++, "BUYERS (est.)", g_buy, g_nb, InpBuyColor, true);
+      DrawColumn(col++, "SELLERS (est.)", g_sell, g_nb, InpSellColor, false);
+   }
+
+   if(g_on[T_OANDA] && g_oaOk)
+   {
+      int base = 2 + col * (InpHistBars + 3);
+      double mx = 0;
+      for(int i = 0; i < ArraySize(g_oaP); i++) mx = MathMax(mx, MathMax(g_oaL[i], g_oaS[i]));
+      bool stale = (TimeGMT() - g_oaTime) > InpStaleMin * 60;
+      if(mx > 0)
+      {
+         double hw = MathMax(g_oaWidth, _Point) * 0.45;
+         double topP = -DBL_MAX;
+         for(int i = 0; i < ArraySize(g_oaP); i++)
+         {
+            double p = g_oaP[i] + g_oaShift;
+            if(p < g_lo || p > g_lo + g_nb * g_bin) continue;
+            int lb = (int)MathRound(g_oaL[i] / mx * InpHistBars);
+            int sb = (int)MathRound(g_oaS[i] / mx * InpHistBars);
+            if(lb > 0) Box(FT(base), p, FT(base + lb), p + hw, Blend(InpBuyColor, stale ? 0.3 : 0.85));
+            if(sb > 0) Box(FT(base), p - hw, FT(base + sb), p, Blend(InpSellColor, stale ? 0.3 : 0.85));
+            topP = MathMax(topP, p);
+         }
+         MqlDateTime dt; TimeToStruct(g_oaTime, dt);
+         if(topP > -DBL_MAX)
+            Txt(FT(base), topP + 2 * g_bin, StringFormat("OANDA ORDERS %02d:%02d GMT%s", dt.hour, dt.min, stale ? " (old)" : ""), clrSilver, 7, ANCHOR_LEFT_LOWER);
+      }
+      col++;
+   }
+
+   if(g_on[T_DOM] && g_domHas)
+   {
+      int base = 2 + col * (InpHistBars + 3);
+      double mx = 0;
+      for(int i = 0; i < ArraySize(g_domV); i++) mx = MathMax(mx, g_domV[i]);
+      if(mx > 0)
+      {
+         double hw = MathMax(SymbolInfoDouble(_Symbol, SYMBOL_TRADE_TICK_SIZE), _Point) * 0.5;
+         double topP = -DBL_MAX;
+         for(int i = 0; i < ArraySize(g_domV); i++)
+         {
+            int len = IMax(1, (int)MathRound(g_domV[i] / mx * InpHistBars));
+            bool sell = (g_domT[i] == BOOK_TYPE_SELL || g_domT[i] == BOOK_TYPE_SELL_MARKET);
+            Box(FT(base), g_domP[i] - hw, FT(base + len), g_domP[i] + hw, sell ? InpSellColor : InpBuyColor);
+            topP = MathMax(topP, g_domP[i]);
+         }
+         if(topP > -DBL_MAX) Txt(FT(base), topP + 2 * hw, "BROKER DOM (live)", clrSilver, 7, ANCHOR_LEFT_LOWER);
+      }
+      col++;
+   }
+
+   if(g_on[T_PROF] && g_poc >= 0)
+   {
+      double mx = g_vol[g_poc];
+      datetime t0 = g_t[g_start];
+      int span = InpHistBars * 2;
+      for(int i = 0; i < g_nb; i++)
+      {
+         if(g_vol[i] <= 0) continue;
+         double r = g_vol[i] / mx;
+         int len = IMax(1, (int)MathRound(r * span));
+         bool inVA = (i >= g_val && i <= g_vah);
+         double p = BinPrice(i);
+         Box(t0, p - g_bin * 0.45, g_t[IMin(g_start + len, last)], p + g_bin * 0.45, Blend(InpProfColor, inVA ? 0.55 : 0.30));
+      }
+      HL(t0, FT(1), BinPrice(g_poc), InpPOCColor, STYLE_SOLID, 2);
+      HL(t0, FT(1), BinPrice(g_vah), InpProfColor, STYLE_DASH, 1);
+      HL(t0, FT(1), BinPrice(g_val), InpProfColor, STYLE_DASH, 1);
+      Txt(t0, BinPrice(g_poc), "POC " + Px(BinPrice(g_poc)), InpPOCColor, 7, ANCHOR_RIGHT);
+      Txt(t0, BinPrice(g_vah), "VAH " + Px(BinPrice(g_vah)), InpProfColor, 7, ANCHOR_RIGHT);
+      Txt(t0, BinPrice(g_val), "VAL " + Px(BinPrice(g_val)), InpProfColor, 7, ANCHOR_RIGHT);
+   }
+
+   if(g_on[T_LVL]) DrawTopLevels(px);
+}
+
+void DrawTopLevels(double px)
+{
+   for(int side = 0; side < 2; side++)
+   {
+      bool buyers = (side == 0);
+      bool used[];
+      ArrayResize(used, g_nb);
+      ArrayInitialize(used, false);
+      double tot = 0;
+      for(int i = 0; i < g_nb; i++) tot += buyers ? g_buy[i] : g_sell[i];
+      if(tot <= 0) continue;
+      for(int k = 0; k < InpTopLevels; k++)
+      {
+         int best = -1; double bv = 0;
+         for(int i = 0; i < g_nb; i++)
+         {
+            if(used[i]) continue;
+            double v = buyers ? g_buy[i] : g_sell[i];
+            if(v > bv) { bv = v; best = i; }
+         }
+         if(best < 0) break;
+         for(int j = IMax(0, best - 3); j <= IMin(g_nb - 1, best + 3); j++) used[j] = true;
+         double p = BinPrice(best);
+         double share = 100.0 * bv / tot;
+         color c = buyers ? InpBuyColor : InpSellColor;
+         string what = buyers ? (p > px ? "BUY STOPS" : "BUY LIMITS") : (p < px ? "SELL STOPS" : "SELL LIMITS");
+         HL(g_t[IMax(g_start, g_total - 60)], FT(1), p, c, STYLE_DOT, 1);
+         Txt(g_t[IMax(g_start, g_total - 60)], p, what + " " + Px(p) + "  " + DoubleToString(share, 1) + "%  [" +
+             Reasons(buyers ? g_rb[best] : g_rs[best]) + "]", c, 7, ANCHOR_LEFT_LOWER);
+      }
+   }
+}
+
+//==================================================================
+// BUTTONS / PANEL
+//==================================================================
+string GVName(int i) { return PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+
+void LoadStates()
+{
+   for(int i = 0; i < NBTN; i++)
+   {
+      string n = GVName(i);
+      g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : true;
+   }
+}
+
+void SaveStates() { for(int i = 0; i < NBTN; i++) GlobalVariableSet(GVName(i), g_on[i] ? 1.0 : 0.0); }
+
+void DrawButtons()
+{
+   for(int i = 0; i < NBTN; i++)
+   {
+      string n = PFX + "B_" + IntegerToString(i);
+      if(ObjectFind(0, n) < 0)
+      {
+         ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
+         ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
+      }
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, InpBtnX + i * 82);
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, InpBtnY + 44);
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, 80);
+      ObjectSetInteger(0, n, OBJPROP_YSIZE, 18);
+      ObjectSetString(0, n, OBJPROP_TEXT, g_btnTxt[i]);
+      ObjectSetInteger(0, n, OBJPROP_BGCOLOR, g_on[i] ? C'110,70,20' : C'45,45,55');
+      ObjectSetInteger(0, n, OBJPROP_COLOR, g_on[i] ? clrWhite : C'140,140,150');
+      ObjectSetInteger(0, n, OBJPROP_STATE, false);
+   }
+}
+
+void AddRow(string k, string v, color c)
+{
+   ArrayResize(g_dk, g_dn + 1); ArrayResize(g_dv, g_dn + 1); ArrayResize(g_dc, g_dn + 1);
+   g_dk[g_dn] = k; g_dv[g_dn] = v; g_dc[g_dn] = c; g_dn++;
+}
+
+void Lbl(string n, int x, int y, string txt, color c, int sz)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, n, OBJPROP_FONT, "Consolas");
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetString(0, n, OBJPROP_TEXT, txt == "" ? " " : txt);
+}
+
+void DrawPanel(double px)
+{
+   if(!g_on[T_DASH] || g_nb <= 0)
+   {
+      ObjectsDeleteAll(0, PFX + "D_");
+      g_prevRows = 0;
+      return;
+   }
+   g_dn = 0;
+   color txt = C'200,205,215';
+   string src = "ESTIMATED (no server)";
+   if(g_domHas) src = "BROKER DOM + estimate";
+   else if(g_oaOk) src = "OANDA BOOK + estimate";
+   AddRow("ORDER FLOW / LIQUIDITY MAP", "", clrGold);
+   AddRow("Data", src, txt);
+   double imb = Imbalance(px, 2.0);
+   double bp = 50.0 * (1 + imb);
+   AddRow("Buyers vs Sellers", StringFormat("%.0f%% / %.0f%%  (within 2 ATR)", bp, 100 - bp), imb > 0.1 ? InpBuyColor : (imb < -0.1 ? InpSellColor : txt));
+   int bw = StrongestNear(true, px), sw = StrongestNear(false, px);
+   AddRow("Biggest buyers", bw >= 0 ? Px(BinPrice(bw)) + "  " + (BinPrice(bw) > px ? "(buy stops)" : "(buy limits)") : "-", InpBuyColor);
+   AddRow("Biggest sellers", sw >= 0 ? Px(BinPrice(sw)) + "  " + (BinPrice(sw) < px ? "(sell stops)" : "(sell limits)") : "-", InpSellColor);
+   double tv = g_buyVolWin + g_sellVolWin;
+   AddRow("Delta (window)", tv > 0 ? StringFormat("%+.1f%%  buy %.0f%%", 100.0 * g_deltaWin / tv, 100.0 * g_buyVolWin / tv) : "-", g_deltaWin >= 0 ? InpBuyColor : InpSellColor);
+   if(g_poc >= 0)
+   {
+      AddRow("POC", Px(BinPrice(g_poc)), InpPOCColor);
+      AddRow("VAH / VAL", Px(BinPrice(g_vah)) + " / " + Px(BinPrice(g_val)), txt);
+      string loc = (px > BinPrice(g_vah)) ? "ABOVE value" : (px < BinPrice(g_val) ? "BELOW value" : "INSIDE value");
+      AddRow("Price vs value", loc, txt);
+   }
+   if(g_oaOk)
+   {
+      double lb = 0, sb = 0, la = 0, sa = 0;
+      for(int i = 0; i < ArraySize(g_oaP); i++)
+      {
+         double p = g_oaP[i] + g_oaShift;
+         if(p < px) { lb += g_oaL[i]; sb += g_oaS[i]; } else { la += g_oaL[i]; sa += g_oaS[i]; }
+      }
+      AddRow("OANDA below price", StringFormat("buy lim %.1f%% | sell stp %.1f%%", lb, sb), txt);
+      AddRow("OANDA above price", StringFormat("buy stp %.1f%% | sell lim %.1f%%", la, sa), txt);
+      AddRow("OANDA snapshot", TimeToString(g_oaTime, TIME_DATE | TIME_MINUTES) + " GMT", txt);
+   }
+   else AddRow("OANDA", "run OANDA_OrderBook_Feeder EA", clrDimGray);
+   AddRow("Broker DOM", g_domHas ? "LIVE" : (g_domSub ? "subscribed, empty" : "not provided by broker"), g_domHas ? InpBuyColor : clrDimGray);
+   AddRow("Note", "estimates = relative score, not lots", clrDimGray);
+
+   int rh = InpFontSize + 7, W = 380, x = InpBtnX, y = InpBtnY + 66;
+   string bg = PFX + "D_bg";
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, g_dn * rh + 12);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,20,28');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'70,80,100');
+   for(int i = 0; i < g_dn; i++)
+   {
+      int yy = y + 6 + i * rh;
+      string kn = PFX + "D_k" + IntegerToString(i), vn = PFX + "D_v" + IntegerToString(i);
+      if(i == 0) { Lbl(kn, x + 10, yy, g_dk[i], g_dc[i], InpFontSize + 1); Lbl(vn, x + 10, yy, " ", txt, InpFontSize); }
+      else       { Lbl(kn, x + 10, yy, g_dk[i], C'140,150,170', InpFontSize); Lbl(vn, x + 140, yy, g_dv[i], g_dc[i], InpFontSize); }
+   }
+   for(int i = g_dn; i < g_prevRows; i++)
+   {
+      ObjectDelete(0, PFX + "D_k" + IntegerToString(i));
+      ObjectDelete(0, PFX + "D_v" + IntegerToString(i));
+   }
+   g_prevRows = g_dn;
+}
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int OnInit()
+{
+   SetIndexBuffer(0, BufBuyWall,  INDICATOR_DATA);
+   SetIndexBuffer(1, BufSellWall, INDICATOR_DATA);
+   SetIndexBuffer(2, BufImb,      INDICATOR_DATA);
+   SetIndexBuffer(3, BufCD,       INDICATOR_DATA);
+   for(int i = 0; i < 4; i++) PlotIndexSetDouble(i, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   IndicatorSetString(INDICATOR_SHORTNAME, "OrderFlow Liquidity Map");
+   ChartSetInteger(0, CHART_SHIFT, true);
+   ChartSetDouble(0, CHART_SHIFT_SIZE, 35.0);
+   LoadStates();
+   DrawButtons();
+   if(InpUseDOM && SymbolInfoInteger(_Symbol, SYMBOL_TICKS_BOOKDEPTH) > 0) g_domSub = MarketBookAdd(_Symbol);
+   EventSetTimer(30);
+   return(INIT_SUCCEEDED);
+}
+
+void OnDeinit(const int reason)
+{
+   EventKillTimer();
+   if(g_domSub) MarketBookRelease(_Symbol);
+   ObjectsDeleteAll(0, PFX);
+   ChartRedraw();
+}
+
+void OnTimer()
+{
+   if(!InpUseOanda) return;
+   datetime before = g_oaTime;
+   bool wasOk = g_oaOk;
+   LoadOanda();
+   if(g_oaOk != wasOk || g_oaTime != before)
+   {
+      DrawMap();
+      if(g_total > 0) DrawPanel(g_c[g_total - 1]);
+      ChartRedraw();
+   }
+}
+
+void OnBookEvent(const string &symbol)
+{
+   if(symbol != _Symbol || !InpUseDOM) return;
+   MqlBookInfo book[];
+   if(!MarketBookGet(_Symbol, book)) return;
+   int n = ArraySize(book);
+   ArrayResize(g_domP, n); ArrayResize(g_domV, n); ArrayResize(g_domT, n);
+   for(int i = 0; i < n; i++)
+   {
+      g_domP[i] = book[i].price;
+      g_domV[i] = (book[i].volume_real > 0) ? book[i].volume_real : (double)book[i].volume;
+      g_domT[i] = (int)book[i].type;
+   }
+   g_domHas = (n > 0);
+   ulong now = GetTickCount64();
+   if(now - g_domLastDraw > 1000 && g_total > 0)
+   {
+      g_domLastDraw = now;
+      DrawMap();
+      ChartRedraw();
+   }
+}
+
+void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+   string bp = PFX + "B_";
+   if(StringFind(sparam, bp) != 0) return;
+   int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
+   if(i < 0 || i >= NBTN) return;
+   g_on[i] = !g_on[i];
+   SaveStates();
+   DrawButtons();
+   if(g_total > 0) { DrawMap(); DrawPanel(g_c[g_total - 1]); }
+   ChartRedraw();
+}
+
+int OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < InpPivotSlow * 2 + 60) return(0);
+   if(time[rates_total - 1] != g_lastBar || prev_calculated == 0)
+   {
+      if(prev_calculated == 0)
+      {
+         ArrayInitialize(BufBuyWall, EMPTY_VALUE);
+         ArrayInitialize(BufSellWall, EMPTY_VALUE);
+         ArrayInitialize(BufImb, EMPTY_VALUE);
+      }
+      g_lastBar = time[rates_total - 1];
+      g_total = rates_total;
+      ArrayCopy(g_o, open); ArrayCopy(g_h, high); ArrayCopy(g_l, low);
+      ArrayCopy(g_c, close); ArrayCopy(g_t, time); ArrayCopy(g_v, tick_volume);
+      Compute();
+      if(InpUseOanda) LoadOanda();
+      DrawMap();
+   }
+   else if(g_total == rates_total)
+   {
+      g_c[rates_total - 1] = close[rates_total - 1];
+   }
+   DrawButtons();
+   DrawPanel(close[rates_total - 1]);
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+

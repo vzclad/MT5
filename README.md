@@ -1,117 +1,135 @@
-# MT5
-
-MetaTrader 5 indicators.
+# MT5 — SMC / ICT & Order-Flow tools
 
 | File | What it is |
 |---|---|
-| `Indicators/SMC_ICT_Structure_Pro.mq5` | Advanced SMC / ICT market-structure suite with success/failure pattern tracking and a full dashboard |
+| `Indicators/SMC_ICT_Structure_Pro.mq5` | **v2**: advanced SMC / ICT suite with an ON/OFF button for every module |
+| `Indicators/OrderFlow_Liquidity_Map.mq5` | Where buyers and sellers are waiting, and how many (estimated, OANDA order book, or broker DOM) |
+| `Experts/OANDA_OrderBook_Feeder.mq5` | Optional EA that downloads OANDA's real order book for the indicator |
+| `docs/research_smc_ict.md` | Research rulebook: structure, POIs, liquidity, time, ICT models, chart patterns, sources |
+| `docs/research_orderflow.md` | Research: order book, DOM, volume profile, which data exists for MT5, server question |
 
-**Install:** MT5 → File → Open Data Folder → copy the `.mq5` file into `MQL5/Indicators/` → open it in MetaEditor and press **F7** (compile) → drag it onto a chart.
+**Install:**
+1. In MT5, open File → Open Data Folder.
+2. Copy the indicator files into `MQL5/Indicators/` and the EA into `MQL5/Experts/`.
+3. Open each file in MetaEditor and press **F7** to compile.
+4. Drag the indicator onto a chart.
 
 ---
 
-## SMC ICT Structure Pro
+## 1. SMC ICT Structure Pro v2
 
-### What it draws
+### Buttons (top-left, click to show / hide)
+The buttons cover every module:
 
-| Feature | On chart |
-|---|---|
-| Swing structure (pivot 10) | `HH / HL / LH / LL`, solid `BOS` / `CHoCH` lines |
-| Internal structure (pivot 3) | dashed `iBOS` / `iCHoCH` lines |
-| Failed break | grey `× Failed BOS` / `× Failed CHoCH` + `TRAP` marker |
-| Liquidity sweep / SFP | dotted line + `$ Sweep √/×` |
-| Equal highs / lows | dotted `EQH BSL $$$` / `EQL SSL $$$`, greyed `taken` once swept |
-| Order Blocks | green / red boxes, `(mitigated)` after first touch, `√` once respected |
-| Breaker Blocks | purple `Breaker (failed OB ×)` — the OB flipped polarity |
-| Fair Value Gaps | blue / orange boxes |
-| Inversion FVG | purple `IFVG` — the FVG failed and flipped polarity |
-| Dealing range | Premium / Discount boxes, Equilibrium 0.5 |
-| Fibonacci | 0, 0.236, 0.382, 0.618, 0.705, 0.786, 1 + extension targets −0.272 / −0.618 / −1 |
-| OTE | gold box 0.62 – 0.79 |
-| PDH/PDL, PWH/PWL | previous day / week liquidity |
-| ICT kill zones | Asia, London, New York AM, London Close boxes (M1–H1) |
-| Signals | arrows `BUY 6/9` / `SELL 7/9`, with Entry / SL / TP for the latest |
+- **Structure:** `SWING` · `INTERNAL` · `HH/LL`
+- **Order blocks:** `BULL OB` · `BEAR OB` · `BREAKER` · `MITIG BLK`
+- **Fair value gaps:** `BULL FVG` · `BEAR FVG` · `IFVG` · `HTF FVG`
+- **Liquidity:** `BSL/SSL` · `EQH/EQL` · `SWEEPS` · `PDH/PWH`
+- **Fibonacci:** `FIBO` · `OTE` · `PREM/DISC`
+- **Time and setups:** `SESSIONS` · `PATTERNS` · `ICT MODEL` · `SMT`
+- **Display:** `FAILED` · `DASHBOARD`
+- **Controls:** `ALL ON` · `ALL OFF` · `DASH PAGE`
 
-### Dashboard
+Each button's state is saved per chart, so it survives a timeframe change.
 
-- Structure: swing and internal trend, and the last event with its result (`√` success, `×` failed, `...` pending).
-- MTF bias: H1, H4 and D1 by default, plus how many agree with the swing trend.
-- Price location: dealing range, Premium / Discount %, OTE status, nearest bull and bear POI, nearest BSL / SSL, PDH/PDL and PWH/PWL (`*` = already taken), and the active kill zone.
-- Pattern statistics: for BOS, CHoCH, sweeps, OBs, FVGs and signals, the number that succeeded and failed, plus the success %. All of these are measured on the visible history.
-- Current setup: buy and sell confluence score bars, a trading bias and the last signal's outcome.
+### What changed from v1
+- **No more clutter.** For each zone type, only the nearest `3` zones within `10 × ATR` of price are drawn. Used zones end where they were used, and fully filled FVGs disappear.
+- **HTF bias auto-raise.** On an H4 chart, the bias uses D1, W1 and MN instead of showing "n/a".
+- **Breaker vs Mitigation Block.**
+  - Breaker: a failed order block whose leg first swept liquidity.
+  - Mitigation block: an order block that formed after a failure swing (an HL or LH that did not take the extreme).
+- **Sessions** follow the New York clock:
 
-### Rules used (research summary)
+  | Session | NY time |
+  |---|---|
+  | Asia range | 18:00–01:00, with a midline |
+  | Frankfurt | 02–03 |
+  | London | 03–05 |
+  | London lull | 05–07 |
+  | New York | 07–11 |
+  | Late New York | 11–16 |
 
-**BOS vs CHoCH**
-- A break needs a candle body close beyond the swing. A wick alone does not count; that is a sweep.
-- BOS continues the current trend. CHoCH is the first close against it: the first close below the last HL in an uptrend, or above the last LH in a downtrend.
-- Everything is calculated on closed candles only, so signals do not repaint. Swing points are confirmed `pivot length` bars later, as with every pivot method.
+  There are three broker time-zone modes. `NY+7` suits most GMT+2/+3 brokers. `Manual` takes your own offset. `Auto` uses the broker's GMT offset plus US daylight saving.
+- **Chart patterns** are detected from a zigzag:
+  - Double Top / Double Bottom
+  - Head & Shoulders / Inverse
+  - Rising / Falling Wedge
 
-**Successful vs failed structure**
-| Pattern | Success | Failure |
-|---|---|---|
-| BOS / CHoCH | price extends `1×ATR` beyond the broken level | closes back through the level within `5` bars (fakeout / trap), or no follow-through within `30` bars |
-| Liquidity sweep (SFP) | a wick beyond the swing and a close back inside, then a reversal of `2×ATR` | a close beyond the sweep wick (the liquidity fuelled a continuation) |
-| Order Block | touched, then price moves `1×ATR` away | a body close through the OB, which then becomes a Breaker |
-| FVG | touched, then price moves `1×ATR` away | a body close through the FVG, which then becomes an IFVG |
-| Signal | TP (1:2) hit first | SL hit first |
+  Each pattern is shown as forming, then ACTIVE after a neckline close, with Entry, Stoploss and Target. When it resolves it shows √ target hit or × failed.
+- **ICT Model 1** state machine:
+  1. A liquidity grab, or a failed swing.
+  2. A BOS/CHoCH.
+  3. Displacement.
+  4. An FVG forms.
+  5. An IOFED limit order goes at the FVG edge. SL goes beyond the sweep; TP is placed at the chosen R multiple.
 
-**POIs**
-- Order Block: the last opposite-colour candle at the origin of the leg that broke structure.
-- Breaker: a failed OB whose polarity flips (a bull OB becomes resistance). It is removed when price closes back through it.
-- FVG: a 3-candle imbalance at least `0.25×ATR` wide. IFVG: an FVG that price closed through. It flips polarity and is removed when price closes back through it.
+  The 8-point checklist:
 
-**Fibonacci / Premium-Discount**
-- The dealing range runs from the current swing low to the swing high. 0.5 is Equilibrium: above it is Premium (look for sells), below it is Discount (look for buys).
-- OTE is the 0.62–0.79 retracement, with 0.705 as the sweet spot. The extensions −0.272, −0.618 and −1 are targets.
+  | # | Item |
+  |---|---|
+  | 1 | HTF POI or HTF FVG |
+  | 2 | Liquidity grab or failed swing |
+  | 3 | BOS with displacement |
+  | 4 | FVG |
+  | 5 | FVG in discount (buys) or premium (sells) |
+  | 6 | Risk:reward to the next liquidity |
+  | 7 | London or NY session |
+  | 8 | SMT divergence |
 
-**Kill zones (New York time)**
-- Asia 20:00–00:00, London 02:00–05:00, NY AM 07:00–10:00, London Close 10:00–12:00.
-- Set `Server hour minus New York hour` for your broker. The default of 7 is right for most GMT+2/+3 brokers.
+  Setups are graded A+ / A / B. The trade box shows PENDING, ACTIVE, TP √, SL ×, expired or missed.
+- **SMT divergence** against any symbol you choose, such as `XAGUSD` for gold, `GBPUSD` for EURUSD, or `DXY` with the *inverse* option.
+- **Dashboard, two pages:**
+  - MARKET: structure, MTF bias, dealing range, OTE, nearest POIs, liquidity, session, bias.
+  - ICT/STATS: the checklist of the latest setup, plus success/failed statistics for BOS, CHoCH, sweeps, OB/MB, FVG, double tops/bottoms, head-and-shoulders, wedges and ICT Model 1.
 
-**Signal model (ICT entry sequence)**
-The model follows the sweep → CHoCH → retrace-into-POI sequence. A signal fires on a closed candle only when all of these are true:
-1. Price is inside a POI that matches the direction (OB / Breaker / FVG / IFVG).
-2. Internal structure has already shifted that way (optional filter).
-3. The HTF 1 bias agrees (optional filter).
-4. The candle closes in the signal direction, beyond its midpoint.
-5. The confluence score is at least `Minimum score`.
+### Success / failure rules
+| Pattern | Success | Failed | Neutral |
+|---|---|---|---|
+| BOS / CHoCH | 1 ATR follow-through first | body close back through the level (TRAP if within 5 bars) | no result within 30 bars |
+| Sweep (SFP) | 2 ATR reversal | close beyond the sweep wick (a liquidity run) | timeout |
+| OB / MB / FVG | tapped, then 1 ATR away | body close through: becomes Breaker / IFVG | untouched |
+| Chart pattern | target hit | stop hit after confirmation | never confirmed (not counted) |
+| ICT Model 1 | TP before SL | SL first (same bar = SL) | expired or missed |
 
-The score has 9 points:
+The statistics only describe how these patterns behaved on the loaded history. They describe the past and do not predict future results. Forward-test on a demo account first.
 
-| # | Point |
-|---|---|
-| 1 | Swing trend |
-| 2 | Internal trend |
-| 3 | HTF bias |
-| 4 | Premium / Discount |
-| 5 | OTE |
-| 6 | OB / Breaker |
-| 7 | FVG / IFVG |
-| 8 | Liquidity sweep in the last 20 bars |
-| 9 | Kill zone |
-
-SL goes beyond the POI or the candle, plus `0.1×ATR`. TP is `Reward:Risk × risk`.
-
-### EA access
-The indicator exposes three buffers for `iCustom`:
-
+### Buffers for EAs (`iCustom`)
 | Buffer | Content |
 |---|---|
-| 0 | Buy arrow price |
-| 1 | Sell arrow price |
-| 2 | Swing trend (+1 / −1 / 0) |
+| 0 | ICT Model buy fill |
+| 1 | ICT Model sell fill |
+| 2 | Swing trend (+1 / −1) |
 
-An empty buffer value is `EMPTY_VALUE`.
+---
 
-### Notes
-- SMC/ICT rules are conventions, and educators differ on the details. Common variations are a 2-candle close confirmation, whether a breaker needs a prior sweep, and the exact kill-zone times. The thresholds above are inputs, so you can tune them.
-- The statistics measure how these patterns behaved on the bars loaded on your chart. They describe the past and do not predict future results. Forward-test on a demo account before trading live.
+## 2. OrderFlow Liquidity Map
 
-### Sources consulted
-- BOS / CHoCH close rules: [backtrex](https://backtrex.com/en/blog/bos-choch-ict-difference), [fxnx 1-bar rule](https://fxnx.com/en/blog/bos-vs-choch-1-bar-rule-stop-fake-flips), [quantum-algo](https://www.quantum-algo.com/blog/guides/bos-choch-complete-trading-guide/)
-- Breaker / mitigation blocks: [LuxAlgo breaker](https://www.luxalgo.com/library/concept/breaker-block/), [mql5 blog](https://www.mql5.com/en/blogs/post/773691), [fxnx](https://fxnx.com/en/blog/ict-mitigation-vs-breaker-block-entry-rules)
-- IFVG: [LuxAlgo](https://www.luxalgo.com/library/concept/inversion-fvg/), [ChartPrime script](https://in.tradingview.com/script/kJ0nOczA-Inversion-Fair-Value-Gaps-IFVG-ChartPrime)
-- OTE / Premium-Discount: [LuxAlgo OTE](https://www.luxalgo.com/library/concept/optimal-trade-entry/), [innercircletrader.net](https://innercircletrader.net/tutorials/ict-optimal-trade-entry-ote-pattern/)
-- Kill zones: [LuxAlgo](https://www.luxalgo.com/library/concept/killzones/), [LiteFinance](https://www.litefinance.org/blog/for-beginners/trading-strategies/ict-killzones/)
-- Sweeps / SFP / inducement: [LuxAlgo](https://www.luxalgo.com/library/concept/liquidity-sweep/), [chartinglens](https://chartinglens.com/blog/liquidity-sweeps-trading-guide), [Equiti](https://www.equiti.com/sc-en/news/trading-ideas/inducement-liquidity-sweeps-and-power-of-3-explained-how-retail-traders-get-trapped/)
+It answers "where are buyers and sellers sitting, and how much?". The answer comes from one of three sources:
+
+| Mode | Needs | What you get |
+|---|---|---|
+| **Estimated** (always on) | nothing | Relative liquidity score per price. Buy stops above highs / EQH / PDH / round numbers. Sell stops below lows. Buy limits below price and sell limits above price at round numbers and HVNs. Stop/target clusters from where traders entered. Swept levels drop to 10%. |
+| **OANDA order book** | free OANDA demo account + API token + the feeder EA | Real % of OANDA client buy and sell orders per price, re-anchored to your broker's price. Updates every 5–20 min. |
+| **Broker DOM** | a broker that streams depth for the symbol (most CFD brokers do not) | Live bid/ask volume per level |
+
+The chart also shows:
+- Tick-volume profile with POC, VAH and VAL.
+- Estimated delta and cumulative delta.
+- The top 3 buyer and seller levels, labelled with % share and the reason.
+- A panel and buttons.
+
+The chart shift is enabled automatically, because the histograms are drawn in the space to the right of the last candle.
+
+### Is a server needed?
+**No.** MT5 blocks web requests from indicators, so a small EA does the download instead:
+1. Attach `OANDA_OrderBook_Feeder` to any chart and paste your OANDA token.
+2. Whitelist `https://api-fxpractice.oanda.com` under Tools → Options → Expert Advisors.
+
+The EA writes `Common/Files/OFLM/<INSTRUMENT>_orderbook.csv`, and the indicator reads it every 30 s.
+
+A VPS or relay server is only useful in three cases:
+- you want the data recorded 24/7 even when your PC is off;
+- you want to share one token across several terminals;
+- you run MT5 on Mac/Wine, where WebRequest can be unreliable.
+
+Never share `.set` files that contain your token.
