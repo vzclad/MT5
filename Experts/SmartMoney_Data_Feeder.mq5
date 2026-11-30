@@ -75,25 +75,61 @@ bool Http(string url, string &body, int &code)
    return code == 200;
 }
 
-// value of "key": "value" or "key": value inside text[from..to)
+bool JWs(const ushort c) { return(c == ' ' || c == '\t' || c == '\r' || c == '\n'); }
+
+// value of "key": "value" or "key": value inside text[from..to)  (to <= 0 = till the end)
+// Tolerates whitespace/line breaks (pretty-printed JSON); quoted values are read up to the closing quote.
 string JVal(const string &js, string key, int from, int to)
 {
    string pat = "\"" + key + "\"";
+   int len = StringLen(js);
    int p = StringFind(js, pat, from);
-   if(p < 0 || (to > 0 && p >= to)) return "";
-   p = StringFind(js, ":", p + StringLen(pat));
-   if(p < 0) return "";
-   p++;
-   while(p < StringLen(js) && (StringGetCharacter(js, p) == ' ' || StringGetCharacter(js, p) == '"')) p++;
-   int e = p;
-   while(e < StringLen(js))
+   while(p >= 0 && (to <= 0 || p < to))
    {
-      ushort ch = StringGetCharacter(js, e);
-      if(ch == '"' || ch == ',' || ch == '}' || ch == ']') break;
-      e++;
+      int q = p + StringLen(pat);
+      while(q < len && JWs(StringGetCharacter(js, q))) q++;
+      if(q < len && StringGetCharacter(js, q) == ':')
+      {
+         q++;
+         while(q < len && JWs(StringGetCharacter(js, q))) q++;
+         int st = q;
+         if(q < len && StringGetCharacter(js, q) == '"')
+         {
+            st = ++q;
+            while(q < len && StringGetCharacter(js, q) != '"')
+               q += (StringGetCharacter(js, q) == '\\') ? 2 : 1;
+         }
+         else
+         {
+            while(q < len)
+            {
+               ushort ch = StringGetCharacter(js, q);
+               if(ch == ',' || ch == '}' || ch == ']' || JWs(ch)) break;
+               q++;
+            }
+         }
+         if(q > len) q = len;
+         return (q > st) ? StringSubstr(js, st, q - st) : "";
+      }
+      p = StringFind(js, pat, p + 1);     // matched a value, not a key: keep looking (always moves forward)
    }
-   return StringSubstr(js, p, e - p);
+   return "";
 }
+
+// CSV-safe field: no delimiter, quotes or line breaks inside (e.g. "1,234.5" -> "1234.5")
+string Fld(const string v)
+{
+   string r = v;
+   StringReplace(r, ",", "");
+   StringReplace(r, "\"", "");
+   StringReplace(r, "\r", "");
+   StringReplace(r, "\n", "");
+   StringTrimLeft(r); StringTrimRight(r);
+   return r;
+}
+
+// Myfxbook may return the session already URL-encoded (e.g. "...%2B..."): never encode it twice
+string SessionParam() { return (StringFind(g_session, "%") >= 0) ? g_session : UrlEncode(g_session); }
 
 string UrlEncode(string s)
 {
@@ -124,7 +160,7 @@ bool FetchCOT()
       string code = codes[k];
       StringTrimLeft(code); StringTrimRight(code);
       if(StringLen(code) == 0) continue;
-      string url = "https://publicreporting.cftc.gov/resource/6dca-aqww.json?cftc_contract_market_code=" + code +
+      string url = "https://publicreporting.cftc.gov/resource/6dca-aqww.json?cftc_contract_market_code=" + UrlEncode(code) +
                    "&$order=report_date_as_yyyy_mm_dd%20DESC&$limit=" + IntegerToString(InpCOTWeeks);
       string js; int http;
       if(!Http(url, js, http)) { if(http > 0) Print("SmartMoney Feeder: COT ", code, " HTTP ", http); continue; }
@@ -147,7 +183,7 @@ bool FetchCOT()
          string oi  = JVal(js, "open_interest_all", ob, cb);
          if(StringLen(d) >= 10 && StringLen(ncl) > 0)
          {
-            FileWrite(h, StringSubstr(d, 0, 10), ncl, ncs, cl, cs, oi);
+            FileWrite(h, StringSubstr(d, 0, 10), Fld(ncl), Fld(ncs), Fld(cl), Fld(cs), Fld(oi));
             rows++;
          }
          pos = cb + 1;
@@ -160,7 +196,11 @@ bool FetchCOT()
          continue;
       }
       FileDelete(fin, FILE_COMMON);
-      FileMove(tmp, FILE_COMMON, fin, FILE_COMMON | FILE_REWRITE);
+      if(!FileMove(tmp, FILE_COMMON, fin, FILE_COMMON | FILE_REWRITE))
+      {
+         Print("SmartMoney Feeder: cannot finalize ", fin, " (error ", GetLastError(), ")");
+         continue;
+      }
       Print("SmartMoney Feeder: COT ", code, " ", rows, " weeks saved.");
       any = true;
    }
@@ -184,12 +224,12 @@ void FetchMyfx()
 {
    if(StringLen(g_session) == 0 && !MyfxLogin()) return;
    string js; int http;
-   string url = "https://www.myfxbook.com/api/get-community-outlook.json?session=" + UrlEncode(g_session);
+   string url = "https://www.myfxbook.com/api/get-community-outlook.json?session=" + SessionParam();
    if(!Http(url, js, http) || JVal(js, "error", 0, 0) == "true")
    {
       g_session = "";                         // session expired -> login again next time
       if(!MyfxLogin()) return;
-      url = "https://www.myfxbook.com/api/get-community-outlook.json?session=" + UrlEncode(g_session);
+      url = "https://www.myfxbook.com/api/get-community-outlook.json?session=" + SessionParam();
       if(!Http(url, js, http) || JVal(js, "error", 0, 0) == "true") { Print("SmartMoney Feeder: Myfxbook outlook failed."); return; }
    }
    int sp = StringFind(js, "\"symbols\"");
@@ -211,10 +251,10 @@ void FetchMyfx()
          if(h != INVALID_HANDLE)
          {
             FileWrite(h, IntegerToString(now),
-                      JVal(js, "longPercentage", ob, cb), JVal(js, "shortPercentage", ob, cb),
-                      JVal(js, "avgLongPrice", ob, cb),   JVal(js, "avgShortPrice", ob, cb),
-                      JVal(js, "longPositions", ob, cb),  JVal(js, "shortPositions", ob, cb),
-                      JVal(js, "longVolume", ob, cb),     JVal(js, "shortVolume", ob, cb));
+                      Fld(JVal(js, "longPercentage", ob, cb)), Fld(JVal(js, "shortPercentage", ob, cb)),
+                      Fld(JVal(js, "avgLongPrice", ob, cb)),   Fld(JVal(js, "avgShortPrice", ob, cb)),
+                      Fld(JVal(js, "longPositions", ob, cb)),  Fld(JVal(js, "shortPositions", ob, cb)),
+                      Fld(JVal(js, "longVolume", ob, cb)),     Fld(JVal(js, "shortVolume", ob, cb)));
             FileClose(h);
             saved++;
          }

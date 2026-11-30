@@ -62,23 +62,47 @@ void Poll()
    }
 }
 
-// value of "key":"value" (string-encoded numbers) starting from position 'from'
+bool JWs(const ushort c) { return(c == ' ' || c == '\t' || c == '\r' || c == '\n'); }
+
+// value of "key":"value" / "key": value (string-encoded numbers) starting from position 'from'.
+// Tolerates whitespace/line breaks; endPos = index just after the value (> from), -1 if the key is missing.
 string JsonStr(const string &js, string key, int from, int &endPos)
 {
-   string pat = "\"" + key + "\":";
+   endPos = -1;
+   string pat = "\"" + key + "\"";
+   int len = StringLen(js);
    int p = StringFind(js, pat, from);
-   if(p < 0) { endPos = -1; return ""; }
-   p += StringLen(pat);
-   while(p < StringLen(js) && (StringGetCharacter(js, p) == ' ' || StringGetCharacter(js, p) == '"')) p++;
-   int e = p;
-   while(e < StringLen(js))
+   while(p >= 0)
    {
-      ushort ch = StringGetCharacter(js, e);
-      if(ch == '"' || ch == ',' || ch == '}' || ch == ']') break;
-      e++;
+      int q = p + StringLen(pat);
+      while(q < len && JWs(StringGetCharacter(js, q))) q++;
+      if(q < len && StringGetCharacter(js, q) == ':')
+      {
+         q++;
+         while(q < len && JWs(StringGetCharacter(js, q))) q++;
+         int st = q;
+         if(q < len && StringGetCharacter(js, q) == '"')
+         {
+            st = ++q;
+            while(q < len && StringGetCharacter(js, q) != '"')
+               q += (StringGetCharacter(js, q) == '\\') ? 2 : 1;
+         }
+         else
+         {
+            while(q < len)
+            {
+               ushort ch = StringGetCharacter(js, q);
+               if(ch == ',' || ch == '}' || ch == ']' || JWs(ch)) break;
+               q++;
+            }
+         }
+         if(q > len) q = len;
+         endPos = q;
+         return (q > st) ? StringSubstr(js, st, q - st) : "";
+      }
+      p = StringFind(js, pat, p + 1);     // matched a value, not a key: keep looking (always moves forward)
    }
-   endPos = e;
-   return StringSubstr(js, p, e - p);
+   return "";
 }
 
 // OANDA sends either UNIX seconds ("1732950000.000000000") or RFC3339 ("2026-11-30T10:00:00.000000000Z")
@@ -100,7 +124,9 @@ datetime ParseTime(string s)
 void Fetch(string inst, string endpoint, string suffix)
 {
    string url = Host() + "/v3/instruments/" + inst + "/" + endpoint;
-   string hdr = "Authorization: Bearer " + InpToken + "\r\nAccept-Datetime-Format: UNIX\r\n";
+   string tok = InpToken;
+   StringTrimLeft(tok); StringTrimRight(tok);           // pasted tokens often carry a trailing space
+   string hdr = "Authorization: Bearer " + tok + "\r\nAccept-Datetime-Format: UNIX\r\n";
    char post[], res[];
    string rh;
    ResetLastError();
@@ -117,7 +143,7 @@ void Fetch(string inst, string endpoint, string suffix)
       return;
    }
    string js = CharArrayToString(res, 0, WHOLE_ARRAY, CP_UTF8);
-   int e;
+   int e = 0;
    string sTime  = JsonStr(js, "time", 0, e);
    string sPrice = JsonStr(js, "price", 0, e);
    string sWidth = JsonStr(js, "bucketWidth", 0, e);
@@ -135,7 +161,7 @@ void Fetch(string inst, string endpoint, string suffix)
    int rows = 0;
    while(pos >= 0)
    {
-      int e1, e2, e3;
+      int e1 = -1, e2 = -1, e3 = -1;
       string bp = JsonStr(js, "price", pos, e1);
       if(e1 < 0) break;
       string bl = JsonStr(js, "longCountPercent", e1, e2);
