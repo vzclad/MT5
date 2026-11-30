@@ -1775,7 +1775,7 @@ void DrawOneZone(int i, int cat, bool used)
 
 void DrawZoneCat(int cat, int feature)
 {
-   if(!g_on[feature]) return;
+   if(!On(feature)) return;
    double px = g_c[g_total - 1];
    double lim = InpProxATR * g_atr[g_total - 2];
    int n = ArraySize(g_z);
@@ -2123,7 +2123,7 @@ bool BtnShown(int i)
 
 int BtnRows()
 {
-   int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow, c = 0;
+   int cols = IMax(1, InpPanelRight ? InpBtnCols : InpBtnPerRow), c = 0;
    for(int i = 0; i < NB; i++) if(BtnShown(i)) c++;
    return (c + cols - 1) / cols;
 }
@@ -2166,7 +2166,7 @@ int PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW
 void DrawButtons()
 {
    int h = 18, gap = 2;
-   int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow;
+   int cols = IMax(1, InpPanelRight ? InpBtnCols : InpBtnPerRow);
    int bw   = InpPanelRight ? (InpPanelW - gap * (cols - 1)) / cols : InpBtnW;
    int x0   = InpPanelRight ? PanelX() : InpBtnX;
    int y0   = InpPanelRight ? InpPanelY : InpBtnY;
@@ -2301,7 +2301,7 @@ void DrawDashboard(double px)
    if(pg > 3) { ObjectsDeleteAll(0, PFX + "D_"); g_prevRows = 0; return; }
    if(pg < 0) pg = g_page;
    g_dn = 0;
-   color accent = clrGold, txt = C'200,205,215', cc;
+   color accent = clrGold, txt = C'200,205,215', cc = clrSilver;
    string v;
    string ttl[4] = {"SMC - SMART MONEY CONCEPTS", "ICT - INNER CIRCLE TRADER", "AMD - POWER OF 3", "CHART PATTERNS"};
    AddRow(ttl[pg], "", accent, 1);
@@ -2472,7 +2472,7 @@ void DrawDashboard(double px)
    int x  = InpPanelRight ? PanelX() : InpBtnX;
    int y  = (InpPanelRight ? InpPanelY : InpBtnY) + BtnRows() * 20 + 4;
    int vx = 112;
-   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
+   WrapRows((int)((W - vx - 8) / (IMax(1, InpFontSize) * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
