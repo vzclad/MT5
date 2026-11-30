@@ -226,6 +226,7 @@ int    g_aiHitN[AI_NF];
 bool   g_aiOk = false;
 int    g_aiVote = HUB_NA;
 string g_aiMsg = "learning...";
+int    g_aiRows = 0;
 
 int AI_DOL(int b)
 {
@@ -383,8 +384,12 @@ void AI_Run()
 void Hub_AIPanel()
 {
    string pf = HUB_PFX + "ai_";
-   ObjectsDeleteAll(0, pf);
-   if(g_hubActive != HUB_NM) return;
+   if(g_hubActive != HUB_NM)
+   {
+      if(ObjectFind(0, pf + "bg") >= 0) ObjectsDeleteAll(0, pf);
+      g_aiRows = 0;
+      return;
+   }
    string k[]; string v[]; color c[];
    int n = 0;
    color txt = C'200,205,215', acc = clrGold;
@@ -411,7 +416,7 @@ void Hub_AIPanel()
    }
    int W = 310, rh = 15, x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10, y = 20;
    string bg = pf + "bg";
-   ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+   if(ObjectFind(0, bg) < 0) ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
    ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
    ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
    ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
@@ -425,7 +430,7 @@ void Hub_AIPanel()
    for(int i = 0; i < n; i++)
    {
       string kn = pf + "k" + IntegerToString(i), vn = pf + "v" + IntegerToString(i);
-      ObjectCreate(0, kn, OBJ_LABEL, 0, 0, 0);
+      if(ObjectFind(0, kn) < 0) ObjectCreate(0, kn, OBJ_LABEL, 0, 0, 0);
       ObjectSetInteger(0, kn, OBJPROP_XDISTANCE, x + 10);
       ObjectSetInteger(0, kn, OBJPROP_YDISTANCE, y + 6 + i * rh);
       ObjectSetString(0, kn, OBJPROP_FONT, "Consolas");
@@ -434,8 +439,8 @@ void Hub_AIPanel()
       ObjectSetInteger(0, kn, OBJPROP_COLOR, (v[i] == "") ? c[i] : C'140,150,170');
       ObjectSetInteger(0, kn, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, kn, OBJPROP_HIDDEN, true);
-      if(v[i] == "") continue;
-      ObjectCreate(0, vn, OBJ_LABEL, 0, 0, 0);
+      if(v[i] == "") { ObjectDelete(0, vn); continue; }
+      if(ObjectFind(0, vn) < 0) ObjectCreate(0, vn, OBJ_LABEL, 0, 0, 0);
       ObjectSetInteger(0, vn, OBJPROP_XDISTANCE, x + 125);
       ObjectSetInteger(0, vn, OBJPROP_YDISTANCE, y + 6 + i * rh);
       ObjectSetString(0, vn, OBJPROP_FONT, "Consolas");
@@ -445,6 +450,12 @@ void Hub_AIPanel()
       ObjectSetInteger(0, vn, OBJPROP_SELECTABLE, false);
       ObjectSetInteger(0, vn, OBJPROP_HIDDEN, true);
    }
+   for(int i = n; i < g_aiRows; i++)
+   {
+      ObjectDelete(0, pf + "k" + IntegerToString(i));
+      ObjectDelete(0, pf + "v" + IntegerToString(i));
+   }
+   g_aiRows = n;
 }
 
 //------------------------------------------------------------------
