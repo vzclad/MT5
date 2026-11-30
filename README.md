@@ -5,7 +5,6 @@ MetaTrader 5 indicators.
 | File | What it is |
 |---|---|
 | `Indicators/SMC_ICT_Structure_Pro.mq5` | Advanced SMC / ICT market-structure suite with success/failure pattern tracking and a full dashboard |
-| `Indicators/EMA_Cross_Signals.mq5` | Simple EMA crossover with RSI filter |
 
 **Install:** MT5 → File → Open Data Folder → copy the `.mq5` file into `MQL5/Indicators/` → open it in MetaEditor and press **F7** (compile) → drag it onto a chart.
 
