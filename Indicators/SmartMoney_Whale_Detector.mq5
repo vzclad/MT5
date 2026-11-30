@@ -115,6 +115,8 @@ input int    InpBtnY          = 20;    // Buttons Y
 input int    InpFontSize      = 8;     // Panel font size
 input bool   InpPanelRight    = true;  // Panel on the right side of the chart
 input int    InpPanelY        = 20;    // Panel Y (when on the right)
+input int    InpPanelW        = 300;   // Panel + buttons width (right side)
+input int    InpBtnCols       = 3;     // Button columns above the panel (right side)
 
 input group "=== Alerts ==="
 input bool   InpAlertPopup    = true;  // Popup
@@ -913,9 +915,48 @@ void SaveStates()
    GlobalVariableSet(GVName("anchor"), (double)(long)g_manAnchor);
 }
 
+
+// split long values onto extra lines so the panel can stay narrow
+void WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < g_dn; i++)
+   {
+      string key = g_dk[i], val = g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = g_dc[i]; t[n] = g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(g_dk, n); ArrayResize(g_dv, n); ArrayResize(g_dc, n); ArrayResize(g_dt, n);
+   for(int i = 0; i < n; i++) { g_dk[i] = k[i]; g_dv[i] = v[i]; g_dc[i] = c[i]; g_dt[i] = t[i]; }
+   g_dn = n;
+}
+
+int PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW - 10; }
+
 void DrawButtons()
 {
-   int w = 74, h = 18, perRow = 7;
+   int h = 18, gap = 2;
+   int perRow = InpPanelRight ? InpBtnCols : 7;
+   int w  = InpPanelRight ? (InpPanelW - gap * (perRow - 1)) / perRow : 74;
+   int x0 = InpPanelRight ? PanelX() : InpBtnX;
+   int y0 = InpPanelRight ? InpPanelY : InpBtnY;
    for(int i = 0; i < NB; i++)
    {
       string n = PFX + "B_" + IntegerToString(i);
@@ -929,8 +970,8 @@ void DrawButtons()
          ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
          ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
       }
-      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, InpBtnX + (i % perRow) * (w + 2));
-      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, InpBtnY + (i / perRow) * (h + 2));
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + (i % perRow) * (w + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + (i / perRow) * (h + gap));
       ObjectSetInteger(0, n, OBJPROP_XSIZE, w);
       ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
       string t = g_btnTxt[i];
@@ -1021,7 +1062,7 @@ void DrawPanel(double px)
       if(g_np[i].poc > px && g_np[i].poc < up) up = g_np[i].poc;
       if(g_np[i].poc < px && g_np[i].poc > dn) dn = g_np[i].poc;
    }
-   AddRow("Naked POC above/below", (up < DBL_MAX ? Px(up) : "-") + " / " + (dn > -DBL_MAX ? Px(dn) : "-"), InpPOCColor, 0);
+   AddRow("Naked POC up/dn", (up < DBL_MAX ? Px(up) : "-") + " / " + (dn > -DBL_MAX ? Px(dn) : "-"), InpPOCColor, 0);
 
    AddRow("MONEY FLOW", "", acc, 2);
    AddRow("Chaikin MF (20)", StringFormat("%+.3f", g_cmf), g_cmf > 0.05 ? InpBullColor : (g_cmf < -0.05 ? InpBearColor : txt), 0);
@@ -1071,8 +1112,12 @@ void DrawPanel(double px)
    v = StatStr(st_s[6] + st_s[7], st_f[6] + st_f[7], cc); AddRow("No Supply/Demand", v, cc, 0);
    v = StatStr(st_s[8] + st_s[9], st_f[8] + st_f[9], cc); AddRow("CVD divergence", v, cc, 0);
 
-   int rh = InpFontSize + 7, W = 400, x = InpBtnX, y = InpBtnY + 2 * 20 + 6;
-   if(InpPanelRight) { x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10; y = InpPanelY; }
+   int rows = InpPanelRight ? (NB + InpBtnCols - 1) / InpBtnCols : 2;
+   int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 400;
+   int x  = InpPanelRight ? PanelX() : InpBtnX;
+   int y  = (InpPanelRight ? InpPanelY : InpBtnY) + rows * 20 + 4;
+   int vx = 122;
+   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -1094,7 +1139,7 @@ void DrawPanel(double px)
       string kn = PFX + "D_k" + IntegerToString(i), vn = PFX + "D_v" + IntegerToString(i);
       if(g_dt[i] == 1)      { Lbl(kn, x + 10, yy, g_dk[i], g_dc[i], InpFontSize + 1); Lbl(vn, x + 10, yy, " ", txt, InpFontSize); }
       else if(g_dt[i] == 2) { Lbl(kn, x + 8, yy + 2, "-- " + g_dk[i] + " --", g_dc[i], InpFontSize); Lbl(vn, x + 10, yy, " ", txt, InpFontSize); }
-      else                  { Lbl(kn, x + 10, yy, g_dk[i], C'140,150,170', InpFontSize); Lbl(vn, x + 145, yy, g_dv[i], g_dc[i], InpFontSize); }
+      else                  { Lbl(kn, x + 10, yy, g_dk[i], C'140,150,170', InpFontSize); Lbl(vn, x + vx, yy, g_dv[i], g_dc[i], InpFontSize); }
    }
    for(int i = g_dn; i < g_prevRows; i++)
    {
@@ -1152,7 +1197,7 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
-   if(id == CHARTEVENT_CHART_CHANGE && g_total > 50) { DrawPanel(g_c[g_total - 1]); ChartRedraw(); return; }
+   if(id == CHARTEVENT_CHART_CHANGE && g_total > 50) { DrawButtons(); DrawPanel(g_c[g_total - 1]); ChartRedraw(); return; }
    if(id == CHARTEVENT_CLICK && g_armed && GetTickCount64() - g_armTick > 400)
    {
       int sub; datetime t; double p;

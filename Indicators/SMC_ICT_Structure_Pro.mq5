@@ -121,6 +121,8 @@ input int    InpBtnPerRow     = 14;    // Buttons per row
 input int    InpFontSize      = 8;     // Dashboard font size
 input bool   InpPanelRight    = true;  // Dashboard on the right side of the chart
 input int    InpPanelY        = 20;    // Dashboard Y (when on the right)
+input int    InpPanelW        = 290;   // Panel + buttons width (right side)
+input int    InpBtnCols       = 4;     // Button columns above the panel (right side)
 
 input group "=== Alerts ==="
 input bool   InpAlertPopup    = true;  // Popup
@@ -1855,14 +1857,53 @@ void SaveStates()
    GlobalVariableSet(GVName(99), g_page);
 }
 
-int BtnRows() { return (NB + InpBtnPerRow - 1) / InpBtnPerRow; }
+int BtnRows() { int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow; return (NB + cols - 1) / cols; }
+
+// split long values onto extra lines so the panel can stay narrow
+void WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < g_dn; i++)
+   {
+      string key = g_dk[i], val = g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = g_dc[i]; t[n] = g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(g_dk, n); ArrayResize(g_dv, n); ArrayResize(g_dc, n); ArrayResize(g_dt, n);
+   for(int i = 0; i < n; i++) { g_dk[i] = k[i]; g_dv[i] = v[i]; g_dc[i] = c[i]; g_dt[i] = t[i]; }
+   g_dn = n;
+}
+
+int PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW - 10; }
+
 
 void DrawButtons()
 {
    int h = 18, gap = 2;
+   int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow;
+   int bw   = InpPanelRight ? (InpPanelW - gap * (cols - 1)) / cols : InpBtnW;
+   int x0   = InpPanelRight ? PanelX() : InpBtnX;
+   int y0   = InpPanelRight ? InpPanelY : InpBtnY;
    for(int i = 0; i < NB; i++)
    {
-      int row = i / InpBtnPerRow, col = i % InpBtnPerRow;
+      int row = i / cols, col = i % cols;
       string n = PFX + "B_" + IntegerToString(i);
       if(ObjectFind(0, n) < 0)
       {
@@ -1874,11 +1915,11 @@ void DrawButtons()
          ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
          ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
       }
-      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, InpBtnX + col * (InpBtnW + gap));
-      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, InpBtnY + row * (h + gap));
-      ObjectSetInteger(0, n, OBJPROP_XSIZE, InpBtnW);
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + col * (bw + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + row * (h + gap));
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
       ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
-      ObjectSetString(0, n, OBJPROP_TEXT, (i == B_PAGE) ? (g_page == 0 ? "PAGE: MARKET" : "PAGE: ICT/STATS") : g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TEXT, (i == B_PAGE) ? (g_page == 0 ? "DASH: MARKET" : "DASH: STATS") : g_btnTxt[i]);
       color bg, fg;
       if(i >= NF)     { bg = C'30,60,110'; fg = clrWhite; }
       else if(g_on[i]) { bg = C'0,105,85';  fg = clrWhite; }
@@ -2081,8 +2122,11 @@ void DrawDashboard(double px)
                             : "set SMT symbol in inputs", clrSilver, 0);
    }
 
-   int rh = InpFontSize + 7, W = 370, x = InpBtnX, y = InpBtnY + BtnRows() * 20 + 6;
-   if(InpPanelRight) { x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10; y = InpPanelY; }
+   int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 370;
+   int x  = InpPanelRight ? PanelX() : InpBtnX;
+   int y  = (InpPanelRight ? InpPanelY : InpBtnY) + BtnRows() * 20 + 4;
+   int vx = 112;
+   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -2106,7 +2150,7 @@ void DrawDashboard(double px)
       string kn = PFX + "D_k" + IntegerToString(i), vn = PFX + "D_v" + IntegerToString(i);
       if(g_dt[i] == 1)      { Lbl(kn, x + 10, yy, g_dk[i], g_dc[i], InpFontSize + 1); Lbl(vn, x + 10, yy, " ", txt, InpFontSize); }
       else if(g_dt[i] == 2) { Lbl(kn, x + 8, yy + 2, "-- " + g_dk[i] + " --", g_dc[i], InpFontSize); Lbl(vn, x + 10, yy, " ", txt, InpFontSize); }
-      else                  { Lbl(kn, x + 10, yy, g_dk[i], C'140,150,170', InpFontSize); Lbl(vn, x + 120, yy, g_dv[i], g_dc[i], InpFontSize); }
+      else                  { Lbl(kn, x + 10, yy, g_dk[i], C'140,150,170', InpFontSize); Lbl(vn, x + vx, yy, g_dv[i], g_dc[i], InpFontSize); }
    }
    for(int i = g_dn; i < g_prevRows; i++)
    {
@@ -2256,6 +2300,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(id == CHARTEVENT_CHART_CHANGE && g_total > 10)
    {
       Render();
+      DrawButtons();
       DrawDashboard(g_c[g_total - 1]);
       ChartRedraw();
       return;
