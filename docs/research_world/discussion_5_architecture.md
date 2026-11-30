@@ -1,6 +1,6 @@
 # Discussion 5: final overall-signal architecture (system architect / ML engineer)
 
-Date: 2026-11-30. Inputs: research_world 02-08 (01_academic_evidence.md was not present when this was written), research_orderflow / research_pending_orders / research_smc_ict, tools/suite_hub.mqh.
+Date: 2026-11-30. Inputs: research_world 02-08 (01_academic_evidence.md, FINAL_proven_methods.md and discussions 1-3 appeared while this was being finalised and are NOT reflected here; cross-check the weights against them), research_orderflow / research_pending_orders / research_smc_ict, tools/suite_hub.mqh.
 This replaces the equal-weight vote count (STRONG = >=5 buy and <=1 sell) with a **3-layer weighted score, hard vetoes, an AI gate and A+/A/B/C grades**. The code below fits the current hub (`g_hubVote[k]` in {-1,0,+1,HUB_NA}).
 
 ## 1. Design principles (taken from the evidence)

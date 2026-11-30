@@ -7072,6 +7072,9 @@ void Hub_AIPanel()
       }
       k[n] = "Note"; v[n] = "past accuracy is no guarantee"; c[n] = clrDimGray; n++;
    }
+#ifdef HAS_AI2
+   if(g_aiOk) n = AI2_Rows(k, v, c, n);       // k-NN Lorentzian + ensemble rows
+#endif
    int W = 310, rh = 15, x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10, y = 20;
    string bg = pf + "bg";
    if(ObjectFind(0, bg) < 0) ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
@@ -7158,6 +7161,9 @@ void Hub_Draw()
    string txt = StringFormat("OVERALL:  %s  grade %s  score %+.2f   buy %d | sell %d | %d methods", ot, g_hubGradeNow, g_hubScore, g_hubBuy, g_hubSell, g_hubN);
    if(g_hubVeto) { txt = "WAIT - " + g_hubVetoWhy; oc = C'150,110,0'; }
    if(g_aiOk) txt += StringFormat("   AI: %.0f%% up", 100 * g_aiP);
+#ifdef HAS_AI2
+   txt += AI2_Text();
+#endif
    Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 9,
            "Evidence-weighted vote of all methods (proven methods count more). STRONG = score >= 0.5, BUY/SELL = 0.25. Grade A+ = strong + proven edge + AI agree. News blackout / risk stop force WAIT.");
    Hub_Btn(HUB_PFX + "view", x + 566, y, 110, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
