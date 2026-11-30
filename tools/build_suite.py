@@ -21,6 +21,13 @@ MODULES = [
     ("WH",  "Indicators/SmartMoney_Whale_Detector.mq5", 7),
     ("BK",  "Indicators/Institutional_Levels.mq5", 19),
 ]
+# optional engines: included automatically when their file exists (buffers 20, 21, ...)
+OPTIONAL = [
+    ("NW", "Indicators/News_Calendar.mq5", "NEWS vote"),
+    ("RK", "Indicators/Risk_Manager.mq5", "RISK"),
+    ("PV", "Indicators/Proven_Edges.mq5", "PROVEN vote"),
+]
+AI2 = "tools/suite_ai2.mqh"
 HUB = "tools/suite_hub.mqh"
 OUT = "Indicators/SmartMoney_Suite.mq5"
 
@@ -156,14 +163,39 @@ def module_body(prefix, path):
 def main():
     header = open(os.path.join(ROOT, "tools/suite_header.mqh"), encoding="utf-8").read()
     hub = open(os.path.join(ROOT, HUB), encoding="utf-8").read()
+    mods = list(MODULES)
+    nbuf, defs_extra, plots = 20, [], []
+    for p, path, label in OPTIONAL:
+        full = os.path.join(ROOT, path)
+        if not os.path.exists(full):
+            continue
+        src = open(full, encoding="utf-8").read()
+        mods.append((p, path, nbuf))
+        defs_extra.append("#define HAS_%s\n#define %s_BUF0 %d" % (p, p, nbuf))
+        if p == "NW" and "g_blackout" in src:
+            defs_extra.append("#define HAS_NW_BLACKOUT")
+        if p == "RK" and "g_riskStatus" in src:
+            defs_extra.append("#define HAS_RK_STATUS")
+        plots.append('#property indicator_label%d "%s"\n#property indicator_type%d DRAW_NONE' % (nbuf + 1, label, nbuf + 1))
+        nbuf += 1
+    ai2 = ""
+    if os.path.exists(os.path.join(ROOT, AI2)):
+        ai2 = open(os.path.join(ROOT, AI2), encoding="utf-8").read()
+        defs_extra.append("#define HAS_AI2")
+    header = header.replace("#property indicator_buffers 20", "#property indicator_buffers %d" % nbuf)
+    header = header.replace("#property indicator_plots   20", "#property indicator_plots   %d" % nbuf)
+    header = header.replace("#include <Canvas\\Canvas.mqh>", "\n".join(plots) + "\n\n#include <Canvas\\Canvas.mqh>")
+    header = header.replace("#define BK_BUF0  19", "#define BK_BUF0  19\n" + "\n".join(defs_extra))
     parts = [header]
     all_names = {}
-    for prefix, path, base in MODULES:
+    for prefix, path, base in mods:
         body, names = module_body(prefix, path)
         all_names[prefix] = names
         parts.append("\n//" + "=" * 66 + "\n// ENGINE " + prefix + "  (generated from " + path + ")\n//" + "=" * 66 + "\n")
         parts.append(body)
     parts.append("\n" + hub)
+    if ai2:
+        parts.append("\n" + ai2)
     out = "\n".join(parts)
 
     # sanity checks: no duplicate top-level functions or macros

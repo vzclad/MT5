@@ -5,10 +5,13 @@
 //   * SOLO / ALL view
 //==================================================================
 #define HUB_PFX "SMHUB_"
-#define HUB_NM  9
+#define HUB_NM  12
 #define HUB_NA  (-9)
 
-string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
+string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS","NEWS","RISK","PROVEN"};
+// evidence weights from the research panel (docs/research_world): A = peer-reviewed 2.0 ... folklore 0.5, tools 0
+double   g_hubW[HUB_NM]    = {0.5, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5, 1.0, 0.0, 2.0};
+string   g_hubGrade[HUB_NM] = {"D/C","B (HTF trend)","D","C","B (same-bar)","C/D","C/D","C","A/B","B","tool","A"};
 string   g_hubLearn[HUB_NM] =
 {
    "SMC: market structure (BOS/CHoCH), order blocks, FVG, liquidity. Vote = swing trend when internal structure agrees.",
@@ -19,7 +22,10 @@ string   g_hubLearn[HUB_NM] =
    "Pending / hidden orders and liquidity: price is drawn to the bigger untouched stop pool (draw on liquidity) within 3 ATR.",
    "Whale: VSA climax/absorption, Wyckoff spring/upthrust, CVD divergence, VWAP. Vote = Whale Score beyond +/-15.",
    "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs.",
-   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality."
+   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality.",
+   "News: MT5 economic calendar. Blackout 30 min before to 15 min after high-impact events (vetoes the overall signal); after a release, the surprise direction votes for up to 4 hours.",
+   "Risk: lot size from your stop, costs, Kelly ceiling and a prop-style daily equity guard. A tool, it does not vote, but STOP TRADING vetoes the overall signal.",
+   "Proven edges (peer-reviewed): time-series momentum, 200-day trend, Donchian breakout, carry, volatility regime. Highest weight in the overall signal."
 };
 int      g_hubVote[HUB_NM];
 string   g_hubWhy[HUB_NM];
@@ -171,6 +177,64 @@ int Vote_BANKS(string &why)
    return BK_g_vote;
 }
 
+int Vote_NEWS(string &why)
+{
+#ifdef HAS_NW
+   if(NW_g_total < 2) { why = "loading"; return HUB_NA; }
+   why = NW_g_voteWhy;
+   return NW_g_vote;
+#else
+   why = "news engine not included";
+   return HUB_NA;
+#endif
+}
+
+int Vote_RISK(string &why)
+{
+#ifdef HAS_RK
+   why = "tool - see panel";
+#else
+   why = "risk engine not included";
+#endif
+   return HUB_NA;      // a tool, never a vote
+}
+
+int Vote_PROVEN(string &why)
+{
+#ifdef HAS_PV
+   if(PV_g_total < 2) { why = "loading"; return HUB_NA; }
+   why = PV_g_voteWhy;
+   return PV_g_vote;
+#else
+   why = "proven engine not included";
+   return HUB_NA;
+#endif
+}
+
+bool   g_hubVeto = false;
+string g_hubVetoWhy = "";
+double g_hubScore = 0;
+string g_hubGradeNow = "C";
+
+bool Hub_NewsBlackout(string &why)
+{
+#ifdef HAS_NW_BLACKOUT
+   if(NW_g_blackout) { why = "NEWS BLACKOUT"; return true; }
+#endif
+#ifdef HAS_NW
+   if(StringFind(NW_g_voteWhy, "BLACKOUT") >= 0) { why = NW_g_voteWhy; return true; }
+#endif
+   return false;
+}
+
+bool Hub_RiskStop(string &why)
+{
+#ifdef HAS_RK_STATUS
+   if(RK_g_riskStatus >= 2) { why = "RISK: daily / drawdown limit hit - STOP TRADING"; return true; }
+#endif
+   return false;
+}
+
 void Hub_Compute()
 {
    string w;
@@ -183,6 +247,9 @@ void Hub_Compute()
    g_hubVote[6] = Vote_WHALE(w); g_hubWhy[6] = w;
    g_hubVote[7] = Vote_SENT(w);  g_hubWhy[7] = w;
    g_hubVote[8] = Vote_BANKS(w); g_hubWhy[8] = w;
+   g_hubVote[9] = Vote_NEWS(w);  g_hubWhy[9] = w;
+   g_hubVote[10] = Vote_RISK(w); g_hubWhy[10] = w;
+   g_hubVote[11] = Vote_PROVEN(w); g_hubWhy[11] = w;
    g_hubBuy = 0; g_hubSell = 0; g_hubN = 0;
    for(int k = 0; k < HUB_NM; k++)
    {
@@ -192,10 +259,42 @@ void Hub_Compute()
       if(g_hubVote[k] < 0) g_hubSell++;
    }
    int o = 0;
-   if(g_hubBuy >= InpHubStrong && g_hubSell <= 1)       o = 2;
-   else if(g_hubSell >= InpHubStrong && g_hubBuy <= 1)  o = -2;
-   else if(g_hubBuy - g_hubSell >= 2)                   o = 1;
-   else if(g_hubSell - g_hubBuy >= 2)                   o = -1;
+   // evidence-weighted score in [-1, +1]
+   double sw = 0, sv = 0;
+   for(int k = 0; k < HUB_NM; k++)
+   {
+      if(g_hubVote[k] == HUB_NA || g_hubW[k] <= 0) continue;
+      sw += g_hubW[k];
+      sv += g_hubW[k] * g_hubVote[k];
+   }
+   g_hubScore = (sw > 0) ? sv / sw : 0;
+   if(InpHubWeighted)
+   {
+      if(g_hubScore >= 0.5)        o = 2;
+      else if(g_hubScore >= 0.25)  o = 1;
+      else if(g_hubScore <= -0.5)  o = -2;
+      else if(g_hubScore <= -0.25) o = -1;
+   }
+   else
+   {
+      if(g_hubBuy >= InpHubStrong && g_hubSell <= 1)       o = 2;
+      else if(g_hubSell >= InpHubStrong && g_hubBuy <= 1)  o = -2;
+      else if(g_hubBuy - g_hubSell >= 2)                   o = 1;
+      else if(g_hubSell - g_hubBuy >= 2)                   o = -1;
+   }
+   // hard vetoes: news blackout and the risk guard always win
+   string vw = "";
+   g_hubVeto = Hub_NewsBlackout(vw) || Hub_RiskStop(vw);
+   g_hubVetoWhy = vw;
+   if(g_hubVeto) o = 0;
+   // grade: A+ needs the proven-edge layer and the AI to agree
+   int pv = g_hubVote[11];
+   bool aiAgree = g_aiOk && g_aiAcc > g_aiBase + 2 && g_aiVote != HUB_NA && g_aiVote * o > 0;
+   double a = MathAbs(g_hubScore);
+   if(o != 0 && a >= 0.5 && pv != HUB_NA && pv * o > 0 && aiAgree) g_hubGradeNow = "A+";
+   else if(o != 0 && a >= 0.5) g_hubGradeNow = "A";
+   else if(o != 0)             g_hubGradeNow = "B";
+   else                        g_hubGradeNow = "C";
    g_hubOverall = o;
 }
 
@@ -505,13 +604,14 @@ void Hub_Draw()
       case -2: ot = "STRONG SELL " + g_hubDn; oc = C'200,30,30';  break;
       default: ot = "WAIT / NEUTRAL";         oc = C'85,85,95';   break;
    }
-   string txt = StringFormat("OVERALL:  %s      buy %d | sell %d | %d methods", ot, g_hubBuy, g_hubSell, g_hubN);
-   if(g_aiOk) txt += StringFormat("      AI: %.0f%% up", 100 * g_aiP);
-   Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 10,
-           "Confluence of all methods. STRONG = at least " + IntegerToString(InpHubStrong) + " methods agree and at most 1 disagrees.");
+   string txt = StringFormat("OVERALL:  %s  grade %s  score %+.2f   buy %d | sell %d | %d methods", ot, g_hubGradeNow, g_hubScore, g_hubBuy, g_hubSell, g_hubN);
+   if(g_hubVeto) { txt = "WAIT - " + g_hubVetoWhy; oc = C'150,110,0'; }
+   if(g_aiOk) txt += StringFormat("   AI: %.0f%% up", 100 * g_aiP);
+   Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 9,
+           "Evidence-weighted vote of all methods (proven methods count more). STRONG = score >= 0.5, BUY/SELL = 0.25. Grade A+ = strong + proven edge + AI agree. News blackout / risk stop force WAIT.");
    Hub_Btn(HUB_PFX + "view", x + 566, y, 110, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
            "SOLO = only the selected method is drawn. ALL = every method's drawings together.");
-   int cw = 84;
+   int cw = 72;
    for(int k = 0; k < HUB_NM; k++)
    {
       int v = g_hubVote[k];
@@ -577,6 +677,15 @@ void Hub_RedrawEngines()
       BK_DrawButtons();
       BK_DrawPanel(BK_g_c[BK_g_total - 1]);
    }
+#ifdef HAS_NW
+   if(NW_g_total > 2) { NW_DrawAll(); NW_DrawButtons(); NW_DrawPanel(NW_g_c[NW_g_total - 1]); }
+#endif
+#ifdef HAS_RK
+   if(RK_g_total > 2) { RK_DrawAll(); RK_DrawButtons(); RK_DrawPanel(RK_g_c[RK_g_total - 1]); }
+#endif
+#ifdef HAS_PV
+   if(PV_g_total > 2) { PV_DrawAll(); PV_DrawButtons(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); }
+#endif
 }
 
 void Hub_Click(string name)
@@ -610,6 +719,18 @@ int OnInit()
    if(r != INIT_SUCCEEDED) return(r);
    r = BK_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
+#ifdef HAS_NW
+   r = NW_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+#ifdef HAS_RK
+   r = RK_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+#ifdef HAS_PV
+   r = PV_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -625,6 +746,15 @@ void OnDeinit(const int reason)
    OF_OnDeinit(reason);
    WH_OnDeinit(reason);
    BK_OnDeinit(reason);
+#ifdef HAS_NW
+   NW_OnDeinit(reason);
+#endif
+#ifdef HAS_RK
+   RK_OnDeinit(reason);
+#endif
+#ifdef HAS_PV
+   PV_OnDeinit(reason);
+#endif
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -635,6 +765,15 @@ void OnTimer()
    OF_OnTimer();
    WH_OnTimer();
    BK_OnTimer();
+#ifdef HAS_NW
+   NW_OnTimer();
+#endif
+#ifdef HAS_RK
+   RK_OnTimer();
+#endif
+#ifdef HAS_PV
+   PV_OnTimer();
+#endif
    Hub_Compute();
    Hub_Draw();
    ChartRedraw();
@@ -656,6 +795,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    OF_OnChartEvent(id, lparam, dparam, sparam);
    WH_OnChartEvent(id, lparam, dparam, sparam);
    BK_OnChartEvent(id, lparam, dparam, sparam);
+#ifdef HAS_NW
+   NW_OnChartEvent(id, lparam, dparam, sparam);
+#endif
+#ifdef HAS_RK
+   RK_OnChartEvent(id, lparam, dparam, sparam);
+#endif
+#ifdef HAS_PV
+   PV_OnChartEvent(id, lparam, dparam, sparam);
+#endif
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -674,6 +822,15 @@ int OnCalculate(const int rates_total,
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#ifdef HAS_NW
+   NW_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
+#ifdef HAS_RK
+   RK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
+#ifdef HAS_PV
+   PV_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
    if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
@@ -682,6 +839,9 @@ int OnCalculate(const int rates_total,
       bool first = (g_hubLastBar == 0);
       g_hubLastBar = time[rates_total - 1];
       AI_Run();
+#ifdef HAS_AI2
+      AI2_Run();
+#endif
       if(!first && InpHubAlerts && g_hubPrev != 99 && g_hubOverall != g_hubPrev && g_hubOverall != 0)
       {
          string s = (g_hubOverall == 2) ? "STRONG BUY" : (g_hubOverall == 1 ? "BUY" : (g_hubOverall == -1 ? "SELL" : "STRONG SELL"));

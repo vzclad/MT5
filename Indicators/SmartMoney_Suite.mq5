@@ -89,6 +89,8 @@
 #property indicator_label20 "BANKS vote"
 #property indicator_type20  DRAW_NONE
 
+
+
 #include <Canvas\Canvas.mqh>
 
 #define SMSUITE
@@ -98,12 +100,14 @@
 #define HUB_BUF  18
 #define BK_BUF0  19
 
+
 input group "=== SUITE (overall signal) ==="
 input bool   InpHubSolo     = true;   // SOLO view: draw only the selected method
 input int    InpHubX        = 10;     // Signal bar X
 input int    InpHubY        = 18;     // Signal bar Y
 input int    InpHubStrong   = 5;      // Methods that must agree for STRONG BUY / SELL
 input bool   InpHubAlerts   = true;   // Alert when the overall signal changes
+input bool   InpHubWeighted = true;   // Evidence-weighted overall score (false = simple vote count)
 
 
 //==================================================================
@@ -5672,6 +5676,8 @@ double BK_g_dOpen = 0, BK_g_wOpen = 0, BK_g_mOpen = 0;
 double BK_g_P = 0, BK_g_R1 = 0, BK_g_R2 = 0, BK_g_R3 = 0, BK_g_S1 = 0, BK_g_S2 = 0, BK_g_S3 = 0;
 BK_SIB    BK_g_ib[];
 int    BK_g_ibUp = 0, BK_g_ibDn = 0, BK_g_ibBoth = 0, BK_g_ibNone = 0;
+bool   BK_g_ibToday = false;     // last IB belongs to the current New York day
+int    BK_g_retry = 0;           // timer retries while M5 / D1 history is still loading
 double BK_g_fixRev = 0; int BK_g_fixN = 0;
 int    BK_g_tsmom = 0, BK_g_regime = 0, BK_g_donch = 0, BK_g_cta = 0;
 string BK_g_imSym = ""; bool BK_g_imOk = false; double BK_g_imCorr = 0; int BK_g_imTrend = 0;
@@ -5747,35 +5753,50 @@ void BK_Box(datetime t1, double p1, datetime t2, double p2, color c)
 //==================================================================
 // TIME ZONES (server <-> New York <-> UTC <-> London)
 //==================================================================
+datetime BK_BkMkDate(int y, int mo, int dd)
+{
+   MqlDateTime s;
+   ZeroMemory(s);
+   s.year = y; s.mon = mo; s.day = dd;
+   return StructToTime(s);
+}
+
+// day of month of the nth Sunday (nth >= 1) of y/mo
+int BK_BkNthSunday(int y, int mo, int nth)
+{
+   MqlDateTime s;
+   TimeToStruct(BK_BkMkDate(y, mo, 1), s);
+   return 1 + (7 - s.day_of_week) % 7 + 7 * (nth - 1);
+}
+
+// day of month of the last Sunday of a 31-day month (March, October)
+int BK_BkLastSunday31(int y, int mo)
+{
+   MqlDateTime s;
+   TimeToStruct(BK_BkMkDate(y, mo, 31), s);
+   return 31 - s.day_of_week;
+}
+
+// US daylight saving: 2nd Sunday of March 02:00 EST (07:00 UTC) to 1st Sunday of November 02:00 EDT (06:00 UTC)
 bool BK_USDST(datetime utc)
 {
    MqlDateTime d;
    TimeToStruct(utc, d);
    if(d.mon < 3 || d.mon > 11) return false;
    if(d.mon > 3 && d.mon < 11) return true;
-   MqlDateTime f;
-   f.year = d.year; f.mon = d.mon; f.day = 1; f.hour = 0; f.min = 0; f.sec = 0;
-   MqlDateTime fs;
-   TimeToStruct(StructToTime(f), fs);
-   int firstSun = 1 + (7 - fs.day_of_week) % 7;
-   if(d.mon == 3) return d.day >= firstSun + 7;
-   return d.day < firstSun;
+   if(d.mon == 3) return utc >= BK_BkMkDate(d.year, 3, BK_BkNthSunday(d.year, 3, 2)) + 7 * 3600;
+   return utc < BK_BkMkDate(d.year, 11, BK_BkNthSunday(d.year, 11, 1)) + 6 * 3600;
 }
 
-// UK summer time: last Sunday of March to last Sunday of October
+// UK summer time: last Sunday of March 01:00 UTC to last Sunday of October 01:00 UTC
 bool BK_UKDST(datetime utc)
 {
    MqlDateTime d;
    TimeToStruct(utc, d);
    if(d.mon < 3 || d.mon > 10) return false;
    if(d.mon > 3 && d.mon < 10) return true;
-   MqlDateTime f;
-   f.year = d.year; f.mon = d.mon; f.day = 31; f.hour = 0; f.min = 0; f.sec = 0;
-   MqlDateTime fs;
-   TimeToStruct(StructToTime(f), fs);
-   int lastSun = 31 - fs.day_of_week;
-   if(d.mon == 3) return d.day >= lastSun;
-   return d.day < lastSun;
+   if(d.mon == 3) return utc >= BK_BkMkDate(d.year, 3, BK_BkLastSunday31(d.year, 3)) + 3600;
+   return utc < BK_BkMkDate(d.year, 10, BK_BkLastSunday31(d.year, 10)) + 3600;
 }
 
 datetime BK_ToNY(datetime srv)
@@ -5806,32 +5827,43 @@ datetime BK_LondonToServer(datetime dayUTC, int hh, int mm)
 //==================================================================
 // COMPUTE
 //==================================================================
+// EMA of a[from..to] (oldest first), seeded with the SMA of the first 'len' values
 double BK_EMA(const double &a[], int from, int to, int len)
 {
-   double k = 2.0 / (len + 1), e = a[from];
-   for(int i = from + 1; i <= to; i++) e = a[i] * k + e * (1 - k);
+   int sz = ArraySize(a);
+   if(sz <= 0) return 0.0;
+   from = BK_IMax(0, BK_IMin(from, sz - 1));
+   to   = BK_IMax(from, BK_IMin(to, sz - 1));
+   len  = BK_IMax(1, len);
+   int seed = BK_IMin(from + len - 1, to);
+   double e = 0.0;
+   for(int i = from; i <= seed; i++) e += a[i];
+   e /= (seed - from + 1);
+   double k = 2.0 / (len + 1.0);
+   for(int i = seed + 1; i <= to; i++) e = a[i] * k + e * (1.0 - k);
    return e;
 }
 
 void BK_ComputeDaily()
 {
    MqlRates d[];
-   int n = CopyRates(_Symbol, PERIOD_D1, 0, MathMax(BK_InpTSMOMDays, 260) + 5, d);
+   int adrN = BK_IMax(1, BK_InpADRDays);
+   int n = CopyRates(_Symbol, PERIOD_D1, 0, BK_IMax(BK_InpTSMOMDays, 260) + 5, d);
    BK_g_adr = 0;
-   if(n < BK_InpADRDays + 2) return;
+   if(n < adrN + 2) return;
    double s = 0;
-   for(int i = n - 1 - BK_InpADRDays; i < n - 1; i++) s += d[i].high - d[i].low;
-   BK_g_adr = s / BK_InpADRDays;
+   for(int i = n - 1 - adrN; i < n - 1; i++) s += d[i].high - d[i].low;
+   BK_g_adr = s / adrN;
    double th = d[n - 1].high, tl = d[n - 1].low;
    BK_g_adrUsed = (BK_g_adr > 0) ? 100.0 * (th - tl) / BK_g_adr : 0;
    BK_g_adrHi = tl + BK_g_adr;
    BK_g_adrLo = th - BK_g_adr;
    int ex = 0, cnt = 0;
-   for(int i = MathMax(BK_InpADRDays, n - 1 - BK_InpStatDays); i < n - 1; i++)
+   for(int i = BK_IMax(adrN, n - 1 - BK_InpStatDays); i < n - 1; i++)
    {
       double a = 0;
-      for(int k = i - BK_InpADRDays; k < i; k++) a += d[k].high - d[k].low;
-      a /= BK_InpADRDays;
+      for(int k = i - adrN; k < i; k++) a += d[k].high - d[k].low;
+      a /= adrN;
       cnt++;
       if(d[i].high - d[i].low > a) ex++;
    }
@@ -5850,11 +5882,11 @@ void BK_ComputeDaily()
    double cl[];
    ArrayResize(cl, n);
    for(int i = 0; i < n; i++) cl[i] = d[i].close;
-   int lb = MathMin(BK_InpTSMOMDays, n - 2);
+   int lb = BK_IMax(1, BK_IMin(BK_InpTSMOMDays, n - 2));
    BK_g_tsmom = (cl[n - 1] > cl[n - 1 - lb]) ? 1 : -1;
    if(n >= 210) BK_g_regime = (BK_EMA(cl, 0, n - 1, 50) > BK_EMA(cl, 0, n - 1, 200)) ? 1 : -1; else BK_g_regime = 0;
    double hh = -DBL_MAX, ll = DBL_MAX;
-   for(int i = MathMax(0, n - 1 - BK_InpDonchian); i < n - 1; i++) { hh = MathMax(hh, d[i].high); ll = MathMin(ll, d[i].low); }
+   for(int i = BK_IMax(0, n - 1 - BK_IMax(1, BK_InpDonchian)); i < n - 1; i++) { hh = MathMax(hh, d[i].high); ll = MathMin(ll, d[i].low); }
    BK_g_donch = (cl[n - 1] > (hh + ll) / 2.0) ? 1 : -1;
    int sum = BK_g_tsmom + BK_g_regime + BK_g_donch;
    BK_g_cta = (sum >= 2) ? 1 : (sum <= -2 ? -1 : 0);
@@ -5864,20 +5896,22 @@ void BK_ComputeIB()
 {
    ArrayResize(BK_g_ib, 0);
    BK_g_ibUp = BK_g_ibDn = BK_g_ibBoth = BK_g_ibNone = 0;
+   BK_g_ibToday = false;
    MqlRates r[];
    int n = CopyRates(_Symbol, PERIOD_M5, 0, BK_InpStatDays * 288 + 300, r);
    if(n < 300) return;
    int cur = -1;
-   long curDay = -1;
+   long curDay = -1, ibDay = -1;
+   int s0 = BK_InpIBStartNY * 60;
    for(int i = 0; i < n; i++)
    {
       datetime ny = BK_ToNY(r[i].time);
-      long day = (long)(ny / 86400);
+      long day = (long)ny / 86400;
       MqlDateTime d;
       TimeToStruct(ny, d);
-      int mins = d.hour * 60 + d.min, s0 = BK_InpIBStartNY * 60;
       if(d.day_of_week == 0 || d.day_of_week == 6) continue;
-      if(day != curDay)
+      int mins = d.hour * 60 + d.min;
+      if(day != curDay)                     // new New York day: no IB yet
       {
          curDay = day;
          cur = -1;
@@ -5889,6 +5923,7 @@ void BK_ComputeIB()
             cur = ArraySize(BK_g_ib);
             ArrayResize(BK_g_ib, cur + 1, 64);
             BK_g_ib[cur].t0 = r[i].time; BK_g_ib[cur].hi = r[i].high; BK_g_ib[cur].lo = r[i].low; BK_g_ib[cur].brk = 0;
+            ibDay = day;
          }
          BK_g_ib[cur].t1 = r[i].time + 300;
          BK_g_ib[cur].hi = MathMax(BK_g_ib[cur].hi, r[i].high);
@@ -5906,7 +5941,10 @@ void BK_ComputeIB()
       }
    }
    int m = ArraySize(BK_g_ib);
-   for(int i = 0; i < m - 1; i++)       // completed days only
+   long today = (long)BK_ToNY(r[n - 1].time) / 86400;
+   BK_g_ibToday = (m > 0 && ibDay == today);
+   int done = BK_g_ibToday ? m - 1 : m;    // completed days only (today's session is still running)
+   for(int i = 0; i < done; i++)
    {
       if(BK_g_ib[i].brk == 1) BK_g_ibUp++;
       else if(BK_g_ib[i].brk == -1) BK_g_ibDn++;
@@ -5914,6 +5952,9 @@ void BK_ComputeIB()
       else BK_g_ibNone++;
    }
 }
+
+// price at time t: open of the bar starting at t, else close of the last bar before t
+double BK_BkPxAt(const MqlRates &r[], int i, datetime t) { return (r[i].time == t) ? r[i].open : r[i].close; }
 
 // how often the move into the 4pm London fix reverses in the 30 minutes after it
 void BK_ComputeFixStats()
@@ -5932,7 +5973,8 @@ void BK_ComputeFixStats()
       datetime tf = BK_LondonToServer(day, 16, 0);
       int i0 = BK_iBarShiftArr(r, n, tf - 1800), i1 = BK_iBarShiftArr(r, n, tf), i2 = BK_iBarShiftArr(r, n, tf + 1800);
       if(i0 < 0 || i1 < 0 || i2 < 0 || i1 <= i0 || i2 <= i1) continue;
-      double pre = r[i1].close - r[i0].close, post = r[i2].close - r[i1].close;
+      double p0 = BK_BkPxAt(r, i0, tf - 1800), p1 = BK_BkPxAt(r, i1, tf), p2 = BK_BkPxAt(r, i2, tf + 1800);
+      double pre = p1 - p0, post = p2 - p1;     // 15:30 -> 16:00 and 16:00 -> 16:30 London
       if(MathAbs(pre) < _Point * 10) continue;
       cnt++;
       if(pre * post < 0 && MathAbs(post) > 0.3 * MathAbs(pre)) rev++;
@@ -6475,10 +6517,13 @@ int BK_OnCalculate(const int rates_total,
 //   * SOLO / ALL view
 //==================================================================
 #define HUB_PFX "SMHUB_"
-#define HUB_NM  9
+#define HUB_NM  12
 #define HUB_NA  (-9)
 
-string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
+string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS","NEWS","RISK","PROVEN"};
+// evidence weights from the research panel (docs/research_world): A = peer-reviewed 2.0 ... folklore 0.5, tools 0
+double   g_hubW[HUB_NM]    = {0.5, 1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5, 1.5, 1.0, 0.0, 2.0};
+string   g_hubGrade[HUB_NM] = {"D/C","B (HTF trend)","D","C","B (same-bar)","C/D","C/D","C","A/B","B","tool","A"};
 string   g_hubLearn[HUB_NM] =
 {
    "SMC: market structure (BOS/CHoCH), order blocks, FVG, liquidity. Vote = swing trend when internal structure agrees.",
@@ -6489,7 +6534,10 @@ string   g_hubLearn[HUB_NM] =
    "Pending / hidden orders and liquidity: price is drawn to the bigger untouched stop pool (draw on liquidity) within 3 ATR.",
    "Whale: VSA climax/absorption, Wyckoff spring/upthrust, CVD divergence, VWAP. Vote = Whale Score beyond +/-15.",
    "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs.",
-   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality."
+   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality.",
+   "News: MT5 economic calendar. Blackout 30 min before to 15 min after high-impact events (vetoes the overall signal); after a release, the surprise direction votes for up to 4 hours.",
+   "Risk: lot size from your stop, costs, Kelly ceiling and a prop-style daily equity guard. A tool, it does not vote, but STOP TRADING vetoes the overall signal.",
+   "Proven edges (peer-reviewed): time-series momentum, 200-day trend, Donchian breakout, carry, volatility regime. Highest weight in the overall signal."
 };
 int      g_hubVote[HUB_NM];
 string   g_hubWhy[HUB_NM];
@@ -6641,6 +6689,64 @@ int Vote_BANKS(string &why)
    return BK_g_vote;
 }
 
+int Vote_NEWS(string &why)
+{
+#ifdef HAS_NW
+   if(NW_g_total < 2) { why = "loading"; return HUB_NA; }
+   why = NW_g_voteWhy;
+   return NW_g_vote;
+#else
+   why = "news engine not included";
+   return HUB_NA;
+#endif
+}
+
+int Vote_RISK(string &why)
+{
+#ifdef HAS_RK
+   why = "tool - see panel";
+#else
+   why = "risk engine not included";
+#endif
+   return HUB_NA;      // a tool, never a vote
+}
+
+int Vote_PROVEN(string &why)
+{
+#ifdef HAS_PV
+   if(PV_g_total < 2) { why = "loading"; return HUB_NA; }
+   why = PV_g_voteWhy;
+   return PV_g_vote;
+#else
+   why = "proven engine not included";
+   return HUB_NA;
+#endif
+}
+
+bool   g_hubVeto = false;
+string g_hubVetoWhy = "";
+double g_hubScore = 0;
+string g_hubGradeNow = "C";
+
+bool Hub_NewsBlackout(string &why)
+{
+#ifdef HAS_NW_BLACKOUT
+   if(NW_g_blackout) { why = "NEWS BLACKOUT"; return true; }
+#endif
+#ifdef HAS_NW
+   if(StringFind(NW_g_voteWhy, "BLACKOUT") >= 0) { why = NW_g_voteWhy; return true; }
+#endif
+   return false;
+}
+
+bool Hub_RiskStop(string &why)
+{
+#ifdef HAS_RK_STATUS
+   if(RK_g_riskStatus >= 2) { why = "RISK: daily / drawdown limit hit - STOP TRADING"; return true; }
+#endif
+   return false;
+}
+
 void Hub_Compute()
 {
    string w;
@@ -6653,6 +6759,9 @@ void Hub_Compute()
    g_hubVote[6] = Vote_WHALE(w); g_hubWhy[6] = w;
    g_hubVote[7] = Vote_SENT(w);  g_hubWhy[7] = w;
    g_hubVote[8] = Vote_BANKS(w); g_hubWhy[8] = w;
+   g_hubVote[9] = Vote_NEWS(w);  g_hubWhy[9] = w;
+   g_hubVote[10] = Vote_RISK(w); g_hubWhy[10] = w;
+   g_hubVote[11] = Vote_PROVEN(w); g_hubWhy[11] = w;
    g_hubBuy = 0; g_hubSell = 0; g_hubN = 0;
    for(int k = 0; k < HUB_NM; k++)
    {
@@ -6662,10 +6771,42 @@ void Hub_Compute()
       if(g_hubVote[k] < 0) g_hubSell++;
    }
    int o = 0;
-   if(g_hubBuy >= InpHubStrong && g_hubSell <= 1)       o = 2;
-   else if(g_hubSell >= InpHubStrong && g_hubBuy <= 1)  o = -2;
-   else if(g_hubBuy - g_hubSell >= 2)                   o = 1;
-   else if(g_hubSell - g_hubBuy >= 2)                   o = -1;
+   // evidence-weighted score in [-1, +1]
+   double sw = 0, sv = 0;
+   for(int k = 0; k < HUB_NM; k++)
+   {
+      if(g_hubVote[k] == HUB_NA || g_hubW[k] <= 0) continue;
+      sw += g_hubW[k];
+      sv += g_hubW[k] * g_hubVote[k];
+   }
+   g_hubScore = (sw > 0) ? sv / sw : 0;
+   if(InpHubWeighted)
+   {
+      if(g_hubScore >= 0.5)        o = 2;
+      else if(g_hubScore >= 0.25)  o = 1;
+      else if(g_hubScore <= -0.5)  o = -2;
+      else if(g_hubScore <= -0.25) o = -1;
+   }
+   else
+   {
+      if(g_hubBuy >= InpHubStrong && g_hubSell <= 1)       o = 2;
+      else if(g_hubSell >= InpHubStrong && g_hubBuy <= 1)  o = -2;
+      else if(g_hubBuy - g_hubSell >= 2)                   o = 1;
+      else if(g_hubSell - g_hubBuy >= 2)                   o = -1;
+   }
+   // hard vetoes: news blackout and the risk guard always win
+   string vw = "";
+   g_hubVeto = Hub_NewsBlackout(vw) || Hub_RiskStop(vw);
+   g_hubVetoWhy = vw;
+   if(g_hubVeto) o = 0;
+   // grade: A+ needs the proven-edge layer and the AI to agree
+   int pv = g_hubVote[11];
+   bool aiAgree = g_aiOk && g_aiAcc > g_aiBase + 2 && g_aiVote != HUB_NA && g_aiVote * o > 0;
+   double a = MathAbs(g_hubScore);
+   if(o != 0 && a >= 0.5 && pv != HUB_NA && pv * o > 0 && aiAgree) g_hubGradeNow = "A+";
+   else if(o != 0 && a >= 0.5) g_hubGradeNow = "A";
+   else if(o != 0)             g_hubGradeNow = "B";
+   else                        g_hubGradeNow = "C";
    g_hubOverall = o;
 }
 
@@ -6975,13 +7116,14 @@ void Hub_Draw()
       case -2: ot = "STRONG SELL " + g_hubDn; oc = C'200,30,30';  break;
       default: ot = "WAIT / NEUTRAL";         oc = C'85,85,95';   break;
    }
-   string txt = StringFormat("OVERALL:  %s      buy %d | sell %d | %d methods", ot, g_hubBuy, g_hubSell, g_hubN);
-   if(g_aiOk) txt += StringFormat("      AI: %.0f%% up", 100 * g_aiP);
-   Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 10,
-           "Confluence of all methods. STRONG = at least " + IntegerToString(InpHubStrong) + " methods agree and at most 1 disagrees.");
+   string txt = StringFormat("OVERALL:  %s  grade %s  score %+.2f   buy %d | sell %d | %d methods", ot, g_hubGradeNow, g_hubScore, g_hubBuy, g_hubSell, g_hubN);
+   if(g_hubVeto) { txt = "WAIT - " + g_hubVetoWhy; oc = C'150,110,0'; }
+   if(g_aiOk) txt += StringFormat("   AI: %.0f%% up", 100 * g_aiP);
+   Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 9,
+           "Evidence-weighted vote of all methods (proven methods count more). STRONG = score >= 0.5, BUY/SELL = 0.25. Grade A+ = strong + proven edge + AI agree. News blackout / risk stop force WAIT.");
    Hub_Btn(HUB_PFX + "view", x + 566, y, 110, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
            "SOLO = only the selected method is drawn. ALL = every method's drawings together.");
-   int cw = 84;
+   int cw = 72;
    for(int k = 0; k < HUB_NM; k++)
    {
       int v = g_hubVote[k];
@@ -7047,6 +7189,15 @@ void Hub_RedrawEngines()
       BK_DrawButtons();
       BK_DrawPanel(BK_g_c[BK_g_total - 1]);
    }
+#ifdef HAS_NW
+   if(NW_g_total > 2) { NW_DrawAll(); NW_DrawButtons(); NW_DrawPanel(NW_g_c[NW_g_total - 1]); }
+#endif
+#ifdef HAS_RK
+   if(RK_g_total > 2) { RK_DrawAll(); RK_DrawButtons(); RK_DrawPanel(RK_g_c[RK_g_total - 1]); }
+#endif
+#ifdef HAS_PV
+   if(PV_g_total > 2) { PV_DrawAll(); PV_DrawButtons(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); }
+#endif
 }
 
 void Hub_Click(string name)
@@ -7080,6 +7231,18 @@ int OnInit()
    if(r != INIT_SUCCEEDED) return(r);
    r = BK_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
+#ifdef HAS_NW
+   r = NW_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+#ifdef HAS_RK
+   r = RK_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+#ifdef HAS_PV
+   r = PV_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -7095,6 +7258,15 @@ void OnDeinit(const int reason)
    OF_OnDeinit(reason);
    WH_OnDeinit(reason);
    BK_OnDeinit(reason);
+#ifdef HAS_NW
+   NW_OnDeinit(reason);
+#endif
+#ifdef HAS_RK
+   RK_OnDeinit(reason);
+#endif
+#ifdef HAS_PV
+   PV_OnDeinit(reason);
+#endif
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -7105,6 +7277,15 @@ void OnTimer()
    OF_OnTimer();
    WH_OnTimer();
    BK_OnTimer();
+#ifdef HAS_NW
+   NW_OnTimer();
+#endif
+#ifdef HAS_RK
+   RK_OnTimer();
+#endif
+#ifdef HAS_PV
+   PV_OnTimer();
+#endif
    Hub_Compute();
    Hub_Draw();
    ChartRedraw();
@@ -7126,6 +7307,15 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    OF_OnChartEvent(id, lparam, dparam, sparam);
    WH_OnChartEvent(id, lparam, dparam, sparam);
    BK_OnChartEvent(id, lparam, dparam, sparam);
+#ifdef HAS_NW
+   NW_OnChartEvent(id, lparam, dparam, sparam);
+#endif
+#ifdef HAS_RK
+   RK_OnChartEvent(id, lparam, dparam, sparam);
+#endif
+#ifdef HAS_PV
+   PV_OnChartEvent(id, lparam, dparam, sparam);
+#endif
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -7144,6 +7334,15 @@ int OnCalculate(const int rates_total,
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#ifdef HAS_NW
+   NW_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
+#ifdef HAS_RK
+   RK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
+#ifdef HAS_PV
+   PV_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
    if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
@@ -7152,6 +7351,9 @@ int OnCalculate(const int rates_total,
       bool first = (g_hubLastBar == 0);
       g_hubLastBar = time[rates_total - 1];
       AI_Run();
+#ifdef HAS_AI2
+      AI2_Run();
+#endif
       if(!first && InpHubAlerts && g_hubPrev != 99 && g_hubOverall != g_hubPrev && g_hubOverall != 0)
       {
          string s = (g_hubOverall == 2) ? "STRONG BUY" : (g_hubOverall == 1 ? "BUY" : (g_hubOverall == -1 ? "SELL" : "STRONG SELL"));
