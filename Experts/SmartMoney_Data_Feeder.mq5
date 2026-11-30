@@ -233,7 +233,7 @@ void FetchMyfx()
       if(!Http(url, js, http) || JVal(js, "error", 0, 0) == "true") { Print("SmartMoney Feeder: Myfxbook outlook failed."); return; }
    }
    int sp = StringFind(js, "\"symbols\"");
-   if(sp < 0) return;
+   if(sp < 0) { Print("SmartMoney Feeder: Myfxbook reply has no symbols."); return; }
    int pos = sp, saved = 0;
    long now = (long)TimeGMT();
    while(true)
