@@ -20,7 +20,7 @@
 //|  DASHBOARD : 2 pages (market / ICT checklist + statistics)       |
 //+------------------------------------------------------------------+
 #property copyright   "vzclad"
-#property version     "2.00"
+#property version     "3.00"
 #property description "SMC / ICT Structure Pro v2 - toggle buttons, patterns, ICT Model 1, SMT, sessions, statistics"
 #property indicator_chart_window
 #property indicator_buffers 3
@@ -78,6 +78,7 @@ input ENUM_TZMODE InpTZMode   = TZ_NY7; // Broker time zone mode
 input int    InpServerMinusNY = 7;     // Manual mode: server hour - NY hour
 input int    InpSessDays      = 2;     // Days of sessions to draw (M1-H1 charts)
 input bool   InpSessFill      = true;  // Fill session boxes
+input int    InpAMDDays       = 3;     // AMD / Power of 3: days to draw
 input int    InpAsiaS = 18;  input int InpAsiaE = 1;   // Asia range (start / end hour)
 input int    InpFraS  = 2;   input int InpFraE  = 3;   // Frankfurt
 input int    InpLonS  = 3;   input int InpLonE  = 5;   // London
@@ -158,35 +159,83 @@ input color  InpFibColor      = clrGoldenrod;    // Fibonacci / OTE
 #define F_BULLFVG  7
 #define F_BEARFVG  8
 #define F_IFVG     9
-#define F_HTFFVG   10
-#define F_LIQ      11
-#define F_EQ       12
-#define F_SWEEP    13
-#define F_PDH      14
-#define F_FIB      15
-#define F_OTE      16
-#define F_PD       17
+#define F_LIQ      10
+#define F_EQ       11
+#define F_SWEEP    12
+#define F_PD       13
+#define F_HTFFVG   14
+#define F_PDH      15
+#define F_FIB      16
+#define F_OTE      17
 #define F_SESS     18
-#define F_PAT      19
+#define F_SB       19
 #define F_MODEL    20
 #define F_SMT      21
-#define F_FAILED   22
-#define F_DASH     23
-#define NF         24
-#define B_ALLON    24
-#define B_ALLOFF   25
-#define B_PAGE     26
-#define NB         27
+#define F_AMD      22
+#define F_MOPEN    23
+#define F_PAT      24
+#define F_FAILED   25
+#define F_DASH     26
+#define NF         27
+#define B_ALLON    27
+#define B_ALLOFF   28
+#define B_PAGE     29
+#define NB         30
 #define NCHK       8
 
+// method groups: 0 SMC, 1 ICT, 2 AMD, 3 PATTERNS, -1 common
 string g_btnTxt[NB] = {"SWING","INTERNAL","HH/LL","BULL OB","BEAR OB","BREAKER","MITIG BLK",
-                       "BULL FVG","BEAR FVG","IFVG","HTF FVG","BSL/SSL","EQH/EQL","SWEEPS",
-                       "PDH/PWH","FIBO","OTE","PREM/DISC","SESSIONS","PATTERNS","ICT MODEL",
-                       "SMT","FAILED","DASHBOARD","ALL ON","ALL OFF","DASH PAGE"};
+                       "BULL FVG","BEAR FVG","IFVG","BSL/SSL","EQH/EQL","SWEEPS","PREM/DISC",
+                       "HTF FVG","PDH/PWH","FIBO","OTE","SESSIONS","SILVER BULLET","ICT MODEL","SMT",
+                       "AMD / PO3","MIDNIGHT OPEN","PATTERNS","FAILED","DASHBOARD","ALL ON","ALL OFF","DASH PAGE"};
 bool   g_defOn[NF]   = {true,true,true,true,true,true,true,
-                        true,true,true,false,true,false,true,
-                        true,false,true,false,true,true,true,
-                        true,true,true};
+                        true,true,true,true,false,true,false,
+                        false,true,false,true,true,false,true,true,
+                        true,true,true,true,true};
+int    g_grp[NB]     = {0,0,0,0,0,0,0,
+                        0,0,0,0,0,0,0,
+                        1,1,1,1,1,1,1,1,
+                        2,2,3,-1,-1,-1,-1,-1};
+string g_btnTip[NB]  = {
+ "Swing structure (pivot 10). BOS = trend continues, CHoCH = first break against the trend. A candle BODY close is required.",
+ "Internal structure (pivot 3): the small BOS/CHoCH inside a swing leg. Earlier, but noisier.",
+ "Swing labels: HH + HL = uptrend, LH + LL = downtrend.",
+ "Bullish order block: last down candle before the up-move that broke structure. Buyers defend it on the first return.",
+ "Bearish order block: last up candle before the down-move that broke structure.",
+ "Breaker: an order block that FAILED (body close through it) and now works the other way.",
+ "Mitigation block: block formed after a failure swing (HL / LH) - a continuation zone.",
+ "Bullish fair value gap: 3-candle imbalance. Price often returns to its middle (CE dotted line) and continues.",
+ "Bearish fair value gap.",
+ "Inversion FVG: a gap that was closed through - it now acts in the opposite direction.",
+ "Buy-side liquidity = stops above swing highs, sell-side liquidity = stops below swing lows. Price is drawn to them.",
+ "Equal highs / lows: two stop pools at one price - favourite targets for stop runs.",
+ "Liquidity sweep (SFP): wick through a swing and close back inside = stops taken, often a reversal.",
+ "Premium (upper half of the range, look to sell) / Discount (lower half, look to buy).",
+ "Unfilled fair value gaps of the higher timeframe - strong reaction zones.",
+ "Previous day / week high and low - classic liquidity targets.",
+ "Fibonacci of the dealing range with -0.272 / -0.618 / -1 extension targets.",
+ "Optimal Trade Entry: the 0.62-0.79 retracement (0.705 sweet spot) of the dealing range.",
+ "Trading sessions in New York time: Asia, Frankfurt, London, lull, New York, late New York.",
+ "ICT Silver Bullet windows 03-04, 10-11, 14-15 NY: look for an FVG entry toward the nearest liquidity.",
+ "ICT Model 1: liquidity grab -> BOS with displacement -> FVG -> IOFED limit entry. Graded with an 8-point checklist.",
+ "SMT divergence against a correlated symbol (set it in the inputs, e.g. XAGUSD for gold).",
+ "Power of 3: A = Accumulation (Asia range), M = Manipulation (Judas swing), D = Distribution (the real move).",
+ "New York midnight open: ICT daily reference. Bullish days usually buy below it, bearish days sell above it.",
+ "Double top/bottom, head & shoulders, wedges: confirmed on a neckline close, with stop and target.",
+ "Also show FAILED setups (traps). Very useful to learn what did not work.",
+ "Show / hide this method's dashboard.",
+ "Switch every function of this method ON.",
+ "Switch every function of this method OFF.",
+ "Next dashboard page."};
+string g_pageName[4] = {"DASH: SMC","DASH: ICT","DASH: AMD","DASH: PATTERNS"};
+string g_sbName[3]   = {"SILVER BULLET 03-04 NY","SILVER BULLET 10-11 NY","SILVER BULLET 14-15 NY"};
+
+#ifndef SMSUITE
+#define BUF0 0
+int  Hub_Active()       { return -1; }     // standalone: no suite menu, everything visible
+bool Hub_Visible(int m) { return true; }
+#endif
+
 string g_chkName[NCHK] = {"HTF POI / HTF FVG","Liquidity grab / failed swing","BOS + displacement",
                           "FVG formed (IOFED)","FVG in discount/premium","RR to liquidity OK",
                           "London / NY session","SMT divergence"};
@@ -268,6 +317,19 @@ struct STrade
 
 struct SHFvg { datetime t0; datetime avail; datetime t1; double top; double bottom; int dir; };
 
+struct SAmd                    // ICT Power of 3 for one New York trading day
+{
+   long   day;
+   int    aS; int aE;          // A: accumulation (Asia range) bars
+   double aHi; double aLo;
+   int    moBar; double mo;    // midnight open
+   int    mBar; double mPx;    // M: manipulation (Judas swing) bar and extreme
+   int    mDir;                // +1 Asia low swept -> bullish day expected, -1 Asia high swept
+   int    cBar;                // D: distribution confirmed
+   int    eBar;                // last bar of the day
+   int    state;               // 0 nothing, 3 Judas only, 1 confirmed, 2 success, -1 failed
+};
+
 //==================================================================
 // GLOBALS
 //==================================================================
@@ -309,6 +371,12 @@ double   g_cH[], g_cL[];
 
 int st_bosS, st_bosF, st_chS, st_chF, st_swS, st_swF, st_obS, st_obF, st_fvS, st_fvF;
 int st_patS[6], st_patF[6], st_mdS, st_mdF;
+int st_amdS = 0, st_amdF = 0;
+SAmd     g_amd[];
+int      g_amdBias = 0;
+bool     g_amdOk = false;
+// per-bar history of every method (used by the suite's AI learning)
+int      g_inTr[], g_htfB[], g_pdz[], g_amdB[], g_patB[], g_mdlB[];
 
 string SYM_UP, SYM_DN, SYM_OK, SYM_X, SYM_DOT;
 
@@ -467,6 +535,16 @@ void Render()
    g_cv.Update(true);
    g_lastRender = GetTickCount64();
 }
+
+// feature switched on AND its method visible in the suite (SOLO view shows one method)
+bool On(int f)
+{
+   if(!g_on[f]) return false;
+   int g = g_grp[f];
+   return (g < 0) || Hub_Visible(g);
+}
+
+bool InScope(int f) { int a = Hub_Active(); return a < 0 || g_grp[f] == a; }
 
 //==================================================================
 // TIME / SESSIONS
@@ -1369,6 +1447,117 @@ void UpdatePatterns(int b)
 }
 
 //==================================================================
+// AMD / POWER OF 3  (ICT)
+//   A = Accumulation : Asia range (18:00-01:00 NY)
+//   M = Manipulation : Judas swing - first sweep of the Asia high or low
+//                      before New York (01:00-07:00 NY)
+//   D = Distribution : confirmed when price closes back inside the Asia
+//                      range AND beyond the midnight open; success when it
+//                      expands through the opposite side of the Asia range
+//==================================================================
+void AmdClose(int i)
+{
+   if(g_amd[i].state != 1) return;      // a confirmed day that never expanded is judged by its close
+   int e = g_amd[i].eBar;
+   double ref = (g_amd[i].mo > 0) ? g_amd[i].mo : g_c[g_amd[i].cBar];
+   g_amd[i].state = ((g_amd[i].mDir == 1 && g_c[e] > ref) || (g_amd[i].mDir == -1 && g_c[e] < ref)) ? 2 : -1;
+}
+
+void ComputeAMD()
+{
+   ArrayResize(g_amd, 0);
+   g_amdBias = 0; st_amdS = 0; st_amdF = 0;
+   g_amdOk = (PeriodSeconds() <= 3600);
+   if(!g_amdOk) return;
+   int last = g_total - 1, cur = -1;
+   for(int b = g_start; b <= last; b++)
+   {
+      datetime ny = ToNY(g_t[b]);
+      long day = (long)((ny + 6 * 3600) / 86400);        // trading day starts 18:00 New York
+      MqlDateTime d;
+      TimeToStruct(ny, d);
+      int h = d.hour;
+      if(cur < 0 || g_amd[cur].day != day)
+      {
+         if(cur >= 0) AmdClose(cur);
+         cur = ArraySize(g_amd);
+         ArrayResize(g_amd, cur + 1, 64);
+         g_amd[cur].day = day; g_amd[cur].aS = -1; g_amd[cur].aE = -1; g_amd[cur].aHi = -DBL_MAX; g_amd[cur].aLo = DBL_MAX;
+         g_amd[cur].moBar = -1; g_amd[cur].mo = 0; g_amd[cur].mBar = -1; g_amd[cur].mPx = 0; g_amd[cur].mDir = 0;
+         g_amd[cur].cBar = -1; g_amd[cur].eBar = b; g_amd[cur].state = 0;
+      }
+      g_amd[cur].eBar = b;
+      bool inAsia = InHours(h, InpAsiaS, InpAsiaE);
+      if(inAsia)
+      {
+         if(g_amd[cur].aS < 0) g_amd[cur].aS = b;
+         g_amd[cur].aE = b;
+         g_amd[cur].aHi = MathMax(g_amd[cur].aHi, g_h[b]);
+         g_amd[cur].aLo = MathMin(g_amd[cur].aLo, g_l[b]);
+      }
+      if(h == 0 && g_amd[cur].moBar < 0) { g_amd[cur].moBar = b; g_amd[cur].mo = g_o[b]; }
+      if(g_amd[cur].aS < 0 || inAsia || b == last) continue;     // judge closed bars only
+      int dir = g_amd[cur].mDir;
+      if(dir == 0)
+      {
+         if(!InHours(h, InpAsiaE, InpNYS)) continue;
+         if(g_l[b] < g_amd[cur].aLo)      { g_amd[cur].mDir = 1;  g_amd[cur].mBar = b; g_amd[cur].mPx = g_l[b]; g_amd[cur].state = 3; }
+         else if(g_h[b] > g_amd[cur].aHi) { g_amd[cur].mDir = -1; g_amd[cur].mBar = b; g_amd[cur].mPx = g_h[b]; g_amd[cur].state = 3; }
+         continue;
+      }
+      if(g_amd[cur].state == 3)
+      {
+         if(dir == 1) g_amd[cur].mPx = MathMin(g_amd[cur].mPx, g_l[b]); else g_amd[cur].mPx = MathMax(g_amd[cur].mPx, g_h[b]);
+         double mo = (g_amd[cur].mo > 0) ? g_amd[cur].mo : (dir == 1 ? g_amd[cur].aLo : g_amd[cur].aHi);
+         bool conf = (dir == 1) ? (g_c[b] > g_amd[cur].aLo && g_c[b] > mo) : (g_c[b] < g_amd[cur].aHi && g_c[b] < mo);
+         if(conf) { g_amd[cur].state = 1; g_amd[cur].cBar = b; }
+      }
+      else if(g_amd[cur].state == 1)
+      {
+         if((dir == 1 && g_c[b] < g_amd[cur].mPx) || (dir == -1 && g_c[b] > g_amd[cur].mPx)) g_amd[cur].state = -1;
+         else if((dir == 1 && g_h[b] > g_amd[cur].aHi) || (dir == -1 && g_l[b] < g_amd[cur].aLo)) g_amd[cur].state = 2;
+      }
+   }
+   if(cur >= 0 && (g_amd[cur].state == 1 || g_amd[cur].state == 2)) g_amdBias = g_amd[cur].mDir;
+   int n = ArraySize(g_amd);
+   for(int i = 0; i < n; i++)
+   {
+      if(g_amd[i].state == 2)  st_amdS++;
+      if(g_amd[i].state == -1) st_amdF++;
+   }
+}
+
+int SBIndex(datetime srv)
+{
+   MqlDateTime dt;
+   TimeToStruct(ToNY(srv), dt);
+   if(dt.hour == 3)  return 0;
+   if(dt.hour == 10) return 1;
+   if(dt.hour == 14) return 2;
+   return -1;
+}
+
+// what each method said on every bar (only information known at that bar)
+void RecordSeries()
+{
+   int last = g_total - 1;
+   for(int i = 0; i < ArraySize(g_amd); i++)
+      if(g_amd[i].cBar >= 0)
+         for(int b = g_amd[i].cBar; b <= g_amd[i].eBar && b <= last; b++) g_amdB[b] = g_amd[i].mDir;
+   for(int i = 0; i < ArraySize(g_pt); i++)
+   {
+      if(g_pt[i].cbar <= 0) continue;
+      int e = (g_pt[i].rbar > 0) ? g_pt[i].rbar : last;
+      for(int b = g_pt[i].cbar; b <= e && b <= last; b++) g_patB[b] = g_pt[i].dir;
+   }
+   for(int i = 0; i < ArraySize(g_tr); i++)
+   {
+      int e = (g_tr[i].rbar > 0) ? g_tr[i].rbar : last;
+      for(int b = g_tr[i].setup; b <= e && b <= last; b++) g_mdlB[b] = g_tr[i].dir;
+   }
+}
+
+//==================================================================
 // STATISTICS
 //==================================================================
 void ComputeStats()
@@ -1417,9 +1606,9 @@ void DrawStructure()
    {
       if(g_ev[i].brk < g_start || g_ev[i].kind > 1) continue;
       SEvent e = g_ev[i];
-      if(e.internal && !g_on[F_INTERNAL]) continue;
-      if(!e.internal && !g_on[F_SWING]) continue;
-      if(e.result == -1 && !g_on[F_FAILED]) continue;
+      if(e.internal && !On(F_INTERNAL)) continue;
+      if(!e.internal && !On(F_SWING)) continue;
+      if(e.result == -1 && !On(F_FAILED)) continue;
       if(e.internal)   // skip internal duplicates of a swing break
       {
          bool dup = false;
@@ -1436,7 +1625,7 @@ void DrawStructure()
       if(e.result == -1 && !e.internal && e.rbar > 0 && (e.rbar - e.brk) <= InpFailBars)
          Txt(g_t[e.rbar], e.dir == 1 ? g_l[e.rbar] : g_h[e.rbar], "TRAP", InpFailColor, 7, e.dir == 1 ? ANCHOR_UPPER : ANCHOR_LOWER);
    }
-   if(g_on[F_LABELS])
+   if(On(F_LABELS))
    {
       n = ArraySize(g_lb);
       for(int i = 0; i < n; i++)
@@ -1448,14 +1637,14 @@ void DrawStructure()
             Txt(g_t[g_lb[i].bar], g_lb[i].price, g_lb[i].t == 1 ? "LL" : "HL", g_lb[i].t == 1 ? InpBearColor : InpBullColor, 7, ANCHOR_UPPER);
       }
    }
-   if(g_on[F_SWEEP])
+   if(On(F_SWEEP))
    {
       int cnt = 0;
       n = ArraySize(g_ev);
       for(int i = n - 1; i >= 0 && cnt < 8; i--)
       {
          if(g_ev[i].kind != 2 || g_ev[i].internal || g_ev[i].brk < g_start) continue;
-         if(g_ev[i].result == -1 && !g_on[F_FAILED]) continue;
+         if(g_ev[i].result == -1 && !On(F_FAILED)) continue;
          cnt++;
          color c = (g_ev[i].result == -1) ? InpFailColor : (g_ev[i].dir == 1 ? InpBullColor : InpBearColor);
          TL(g_t[g_ev[i].from], g_ev[i].level, g_t[g_ev[i].brk], g_ev[i].level, c, STYLE_DOT, 1);
@@ -1472,8 +1661,8 @@ void DrawLiquidity()
    for(int pass = 0; pass < 2; pass++)
    {
       int kind = pass;   // 0 swing (BSL/SSL), 1 equal highs/lows
-      if(kind == 0 && !g_on[F_LIQ]) continue;
-      if(kind == 1 && !g_on[F_EQ]) continue;
+      if(kind == 0 && !On(F_LIQ)) continue;
+      if(kind == 1 && !On(F_EQ)) continue;
       int cntU[2] = {0, 0}, cntS[2] = {0, 0};
       int n = ArraySize(g_lq);
       for(int i = n - 1; i >= 0; i--)
@@ -1491,7 +1680,7 @@ void DrawLiquidity()
             TL(g_t[g_lq[i].b1], g_lq[i].price, fut, g_lq[i].price, c, kind == 1 ? STYLE_DOT : STYLE_DASH, 1);
             Txt(fut, g_lq[i].price, nm + " " + Px(g_lq[i].price), c, 7, an);
          }
-         else if(g_on[F_FAILED] || kind == 1)
+         else if(On(F_FAILED) || kind == 1)
          {
             if(cntS[k] >= 2 || g_lq[i].sbar < 0) continue;
             cntS[k]++;
@@ -1501,7 +1690,7 @@ void DrawLiquidity()
          }
       }
    }
-   if(g_on[F_PDH])
+   if(On(F_PDH))
    {
       ENUM_TIMEFRAMES tfs[2] = {PERIOD_D1, PERIOD_W1};
       string hn[2] = {"PDH", "PWH"}, ln[2] = {"PDL", "PWL"};
@@ -1622,7 +1811,7 @@ void DrawZoneCat(int cat, int feature)
 
 void DrawHTFFVG()
 {
-   if(!g_on[F_HTFFVG]) return;
+   if(!On(F_HTFFVG)) return;
    double px = g_c[g_total - 1];
    double lim = InpProxATR * 2.0 * g_atr[g_total - 2];
    int cnt = 0;
@@ -1644,7 +1833,7 @@ void DrawHTFFVG()
 void DrawFib()
 {
    if(!(g_sw.hasH && g_sw.hasL)) return;
-   if(!g_on[F_FIB] && !g_on[F_OTE] && !g_on[F_PD]) return;
+   if(!On(F_FIB) && !On(F_OTE) && !On(F_PD)) return;
    double top = g_sw.trailTop, bot = g_sw.trailBot, R = top - bot;
    if(R <= 0) return;
    int dir = (g_sw.trend >= 0) ? 1 : -1;
@@ -1652,7 +1841,7 @@ void DrawFib()
    if(sb < 0) return;
    datetime t1 = g_t[sb], t2 = FT(14), tl = FT(15);
    double eq = (top + bot) / 2.0;
-   if(g_on[F_PD])
+   if(On(F_PD))
    {
       Box(t1, top, t2, eq, Blend(InpBearColor, 0.5), false, STYLE_DOT);
       Box(t1, eq, t2, bot, Blend(InpBullColor, 0.5), false, STYLE_DOT);
@@ -1661,7 +1850,7 @@ void DrawFib()
       TL(t1, eq, t2, eq, clrSilver, STYLE_DASH, 1);
       Txt(tl, eq, "EQ 0.5  " + Px(eq), clrSilver, 7, ANCHOR_LEFT);
    }
-   if(g_on[F_FIB])
+   if(On(F_FIB))
    {
       double lv[] = {0.0, 0.236, 0.382, 0.5, 0.618, 0.705, 0.786, 1.0};
       for(int i = 0; i < ArraySize(lv); i++)
@@ -1678,7 +1867,7 @@ void DrawFib()
          Txt(tl, pr, "-" + DoubleToString(ex[i], 3) + " TGT " + Px(pr), InpFibColor, 7, ANCHOR_LEFT);
       }
    }
-   if(g_on[F_OTE])
+   if(On(F_OTE))
    {
       double p1 = (dir == 1) ? top - 0.62 * R : bot + 0.62 * R;
       double p2 = (dir == 1) ? top - 0.79 * R : bot + 0.79 * R;
@@ -1691,7 +1880,7 @@ void DrawFib()
 
 void DrawSessions()
 {
-   if(!g_on[F_SESS] || PeriodSeconds() > 3600) return;
+   if(!On(F_SESS) || PeriodSeconds() > 3600) return;
    datetime from = g_t[g_total - 1] - (datetime)(InpSessDays * 86400);
    int cur = -1, sb = -1;
    double hi = 0, lo = 0;
@@ -1715,16 +1904,78 @@ void DrawSessions()
    }
 }
 
+void DrawSilverBullet()
+{
+   if(!On(F_SB) || PeriodSeconds() > 1800) return;     // 1-hour windows: M30 or lower
+   datetime from = g_t[g_total - 1] - (datetime)(InpSessDays * 86400);
+   int cur = -1, sb = -1;
+   double hi = 0, lo = 0;
+   for(int b = g_start; b <= g_total; b++)
+   {
+      int k = (b < g_total && g_t[b] >= from) ? SBIndex(g_t[b]) : -1;
+      if(k != cur || b == g_total)
+      {
+         if(cur >= 0 && sb >= 0)
+         {
+            Box(g_t[sb], hi, g_t[b - 1] + PeriodSeconds() - 1, lo, clrGold, false, STYLE_DASH);
+            Txt(g_t[sb], hi, g_sbName[cur], clrGoldenrod, 6, ANCHOR_LEFT_LOWER);
+         }
+         if(b == g_total) break;
+         cur = k; sb = b; hi = g_h[b]; lo = g_l[b];
+      }
+      else if(cur >= 0) { hi = MathMax(hi, g_h[b]); lo = MathMin(lo, g_l[b]); }
+   }
+}
+
+void DrawAMD()
+{
+   if(!On(F_AMD) || !g_amdOk) return;
+   int n = ArraySize(g_amd);
+   for(int i = IMax(0, n - InpAMDDays); i < n; i++)
+   {
+      SAmd a = g_amd[i];
+      if(a.aS < 0 || a.aHi <= a.aLo) continue;
+      Fill(g_t[a.aS], a.aHi, g_t[a.aE] + PeriodSeconds() - 1, a.aLo, clrMediumPurple, 0.14);
+      Txt(g_t[a.aS], a.aHi, "A  ACCUMULATION", clrMediumPurple, 7, ANCHOR_LEFT_LOWER);
+      if(a.mDir == 0 || a.mBar < 0) continue;
+      color mc = (a.mDir == 1) ? InpBullColor : InpBearColor;
+      double lvl = (a.mDir == 1) ? a.aLo : a.aHi;
+      TL(g_t[a.aE], lvl, g_t[a.mBar], lvl, mc, STYLE_DOT, 1);
+      Txt(g_t[a.mBar], a.mPx, a.mDir == 1 ? "M  JUDAS " + SYM_DN + " Asia low swept" : "M  JUDAS " + SYM_UP + " Asia high swept",
+          mc, 7, a.mDir == 1 ? ANCHOR_UPPER : ANCHOR_LOWER);
+      if(a.cBar >= 0)
+      {
+         string r = (a.state == 2) ? " " + SYM_OK : (a.state == -1 ? " " + SYM_X : "");
+         color dc = (a.state == -1) ? InpFailColor : mc;
+         Txt(g_t[a.cBar], a.mDir == 1 ? g_h[a.cBar] : g_l[a.cBar], "D  DISTRIBUTION " + (a.mDir == 1 ? SYM_UP : SYM_DN) + r,
+             dc, 7, a.mDir == 1 ? ANCHOR_LOWER : ANCHOR_UPPER);
+      }
+   }
+}
+
+void DrawMidnight()
+{
+   if(!On(F_MOPEN) || !g_amdOk) return;
+   int n = ArraySize(g_amd);
+   for(int i = IMax(0, n - InpAMDDays); i < n; i++)
+   {
+      if(g_amd[i].moBar < 0) continue;
+      datetime t2 = (i == n - 1) ? FT(6) : g_t[g_amd[i].eBar];
+      TL(g_t[g_amd[i].moBar], g_amd[i].mo, t2, g_amd[i].mo, clrDodgerBlue, STYLE_DASH, 1);
+      Txt(t2, g_amd[i].mo, "MIDNIGHT OPEN " + Px(g_amd[i].mo), clrDodgerBlue, 6, ANCHOR_RIGHT_LOWER);
+   }
+}
+
 void DrawPatterns()
 {
-   if(!g_on[F_PAT]) return;
+   if(!On(F_PAT)) return;
    int cnt = 0;
    for(int i = ArraySize(g_pt) - 1; i >= 0 && cnt < InpMaxPat; i--)
    {
       SPat p = g_pt[i];
       if(p.pb[0] < g_start) continue;
       if(p.state == -2 || p.state == -3) continue;
-      if(p.state == -1 && !g_on[F_FAILED]) continue;
+      if(p.state == -1 && !On(F_FAILED)) continue;
       cnt++;
       color c = (p.state == -1) ? InpFailColor : (p.dir == 1 ? InpBullColor : InpBearColor);
       for(int k = 0; k < p.n - 1; k++) TL(g_t[p.pb[k]], p.pp[k], g_t[p.pb[k + 1]], p.pp[k + 1], c, STYLE_SOLID, 2);
@@ -1752,7 +2003,7 @@ void DrawPatterns()
 
 void DrawSMT()
 {
-   if(!g_on[F_SMT]) return;
+   if(!On(F_SMT)) return;
    int cnt = 0;
    for(int i = ArraySize(g_smt) - 1; i >= 0 && cnt < 6; i--)
    {
@@ -1768,14 +2019,14 @@ string Grade(int g) { return g >= 7 ? "A+" : (g >= 5 ? "A" : "B"); }
 
 void DrawModel()
 {
-   if(!g_on[F_MODEL]) return;
+   if(!On(F_MODEL)) return;
    int cnt = 0;
    for(int i = ArraySize(g_tr) - 1; i >= 0 && cnt < InpMaxTrades; i--)
    {
       STrade t = g_tr[i];
       if(t.setup < g_start) continue;
       if(t.state == -2 || t.state == -3) { if(i != ArraySize(g_tr) - 1) continue; }
-      if(t.state == -1 && !g_on[F_FAILED]) continue;
+      if(t.state == -1 && !On(F_FAILED)) continue;
       cnt++;
       bool live = (t.state == 0 || t.state == 1);
       datetime t1 = g_t[t.setup];
@@ -1813,6 +2064,9 @@ void DrawAll()
    g_rn = 0;
    if(g_total < 10) return;
    DrawSessions();
+   DrawSilverBullet();
+   DrawAMD();
+   DrawMidnight();
    DrawFib();
    DrawHTFFVG();
    DrawZoneCat(0, F_BULLOB);
@@ -1838,7 +2092,7 @@ void DrawAll()
 //==================================================================
 // BUTTONS
 //==================================================================
-string GVName(int i) { return PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+string GVName(int i) { return PFX + "v3_" + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
 
 void LoadStates()
 {
@@ -1849,6 +2103,7 @@ void LoadStates()
    }
    string pn = GVName(99);
    g_page = GlobalVariableCheck(pn) ? (int)GlobalVariableGet(pn) : 0;
+   if(g_page < 0 || g_page > 3) g_page = 0;
 }
 
 void SaveStates()
@@ -1857,7 +2112,21 @@ void SaveStates()
    GlobalVariableSet(GVName(99), g_page);
 }
 
-int BtnRows() { int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow; return (NB + cols - 1) / cols; }
+// in the suite only the buttons of the selected method are shown
+bool BtnShown(int i)
+{
+   int a = Hub_Active();
+   if(a < 0) return true;
+   if(a > 3 || i == B_PAGE) return false;
+   return g_grp[i] < 0 || g_grp[i] == a;
+}
+
+int BtnRows()
+{
+   int cols = InpPanelRight ? InpBtnCols : InpBtnPerRow, c = 0;
+   for(int i = 0; i < NB; i++) if(BtnShown(i)) c++;
+   return (c + cols - 1) / cols;
+}
 
 // split long values onto extra lines so the panel can stay narrow
 void WrapRows(int maxc)
@@ -1901,10 +2170,13 @@ void DrawButtons()
    int bw   = InpPanelRight ? (InpPanelW - gap * (cols - 1)) / cols : InpBtnW;
    int x0   = InpPanelRight ? PanelX() : InpBtnX;
    int y0   = InpPanelRight ? InpPanelY : InpBtnY;
+   int vi = 0;
    for(int i = 0; i < NB; i++)
    {
-      int row = i / cols, col = i % cols;
       string n = PFX + "B_" + IntegerToString(i);
+      if(!BtnShown(i)) { ObjectDelete(0, n); continue; }
+      int row = vi / cols, col = vi % cols;
+      vi++;
       if(ObjectFind(0, n) < 0)
       {
          ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
@@ -1919,7 +2191,8 @@ void DrawButtons()
       ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + row * (h + gap));
       ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
       ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
-      ObjectSetString(0, n, OBJPROP_TEXT, (i == B_PAGE) ? (g_page == 0 ? "DASH: MARKET" : "DASH: STATS") : g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TEXT, (i == B_PAGE) ? g_pageName[g_page] : g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, g_btnTip[i]);
       color bg, fg;
       if(i >= NF)     { bg = C'30,60,110'; fg = clrWhite; }
       else if(g_on[i]) { bg = C'0,105,85';  fg = clrWhite; }
@@ -2018,27 +2291,58 @@ string NearestLiq(int dir, double px)
 
 void DrawDashboard(double px)
 {
-   if(!g_on[F_DASH] || g_total < 10)
+   if(!On(F_DASH) || g_total < 10)
    {
       ObjectsDeleteAll(0, PFX + "D_");
       g_prevRows = 0;
       return;
    }
+   int pg = Hub_Active();
+   if(pg > 3) { ObjectsDeleteAll(0, PFX + "D_"); g_prevRows = 0; return; }
+   if(pg < 0) pg = g_page;
    g_dn = 0;
    color accent = clrGold, txt = C'200,205,215', cc;
    string v;
-   AddRow("SMC / ICT  STRUCTURE PRO  v2", "", accent, 1);
+   string ttl[4] = {"SMC - SMART MONEY CONCEPTS", "ICT - INNER CIRCLE TRADER", "AMD - POWER OF 3", "CHART PATTERNS"};
+   AddRow(ttl[pg], "", accent, 1);
    AddRow("Symbol", _Symbol + "  " + TFName((ENUM_TIMEFRAMES)_Period) + "  " + Px(px), txt, 0);
+   double top = g_sw.trailTop, bot = g_sw.trailBot, R = top - bot;
+   bool rangeOk = (g_sw.hasH && g_sw.hasL && R > 0);
+   double pct = rangeOk ? 100.0 * (px - bot) / R : 50.0;
 
-   if(g_page == 0)
+   if(pg == 0)          // ---------------- SMC ----------------
    {
       AddRow("MARKET STRUCTURE", "", accent, 2);
       AddRow("Swing Trend",    TrendStr(g_sw.trend), TrendClr(g_sw.trend), 0);
       AddRow("Internal Trend", TrendStr(g_in.trend), TrendClr(g_in.trend), 0);
       v = LastEvent(false, cc); AddRow("Last Swing",    v, cc, 0);
       v = LastEvent(true,  cc); AddRow("Last Internal", v, cc, 0);
-
-      AddRow("MULTI-TIMEFRAME BIAS", "", accent, 2);
+      AddRow("PRICE LOCATION", "", accent, 2);
+      if(rangeOk)
+      {
+         string z = (pct > 55) ? "PREMIUM" : (pct < 45 ? "DISCOUNT" : "EQUILIBRIUM");
+         AddRow("Dealing Range", Px(bot) + " - " + Px(top), txt, 0);
+         AddRow("Zone", z + "  " + DoubleToString(pct, 1) + "%", (pct > 55) ? InpBearColor : (pct < 45 ? InpBullColor : clrSilver), 0);
+      }
+      v = NearestPOI(1, px, cc);  AddRow("Bull POI", v, cc, 0);
+      v = NearestPOI(-1, px, cc); AddRow("Bear POI", v, cc, 0);
+      AddRow("BSL above", NearestLiq(1, px), InpLiqColor, 0);
+      AddRow("SSL below", NearestLiq(-1, px), InpLiqColor, 0);
+      AddRow("SUCCESS / FAILED", "", accent, 2);
+      v = StatStr(st_bosS, st_bosF, cc); AddRow("BOS", v, cc, 0);
+      v = StatStr(st_chS,  st_chF,  cc); AddRow("CHoCH", v, cc, 0);
+      v = StatStr(st_swS,  st_swF,  cc); AddRow("Liq Sweep", v, cc, 0);
+      v = StatStr(st_obS,  st_obF,  cc); AddRow("OB / MB", v, cc, 0);
+      v = StatStr(st_fvS,  st_fvF,  cc); AddRow("FVG", v, cc, 0);
+      string bias; color bc;
+      if(g_sw.trend == 1 && g_in.trend != -1)       { bias = "BULLISH - buy discount POIs"; bc = InpBullColor; }
+      else if(g_sw.trend == -1 && g_in.trend != 1)  { bias = "BEARISH - sell premium POIs"; bc = InpBearColor; }
+      else                                          { bias = "PULLBACK / CONFLICT - wait"; bc = clrKhaki; }
+      AddRow("SMC BIAS", bias, bc, 0);
+   }
+   else if(pg == 1)     // ---------------- ICT ----------------
+   {
+      AddRow("HTF BIAS", "", accent, 2);
       int agree = 0, valid = 0;
       for(int k = 0; k < 3; k++)
       {
@@ -2049,42 +2353,26 @@ void DrawDashboard(double px)
          if(t == g_sw.trend && t != 0) agree++;
          AddRow(nm, TrendStr(t), TrendClr(t), 0);
       }
-      AddRow("Alignment", IntegerToString(agree) + "/" + IntegerToString(valid) + " HTF agree with swing",
+      AddRow("Alignment", IntegerToString(agree) + "/" + IntegerToString(valid) + " agree with chart",
              (valid > 0 && agree == valid) ? TrendClr(g_sw.trend) : clrKhaki, 0);
-
-      AddRow("PRICE LOCATION", "", accent, 2);
-      double top = g_sw.trailTop, bot = g_sw.trailBot, R = top - bot;
-      if(g_sw.hasH && g_sw.hasL && R > 0)
-      {
-         double pct = 100.0 * (px - bot) / R;
-         string z = (pct > 55) ? "PREMIUM" : (pct < 45 ? "DISCOUNT" : "EQUILIBRIUM");
-         AddRow("Dealing Range", Px(bot) + " - " + Px(top), txt, 0);
-         AddRow("Zone", z + "  " + DoubleToString(pct, 1) + "%", (pct > 55) ? InpBearColor : (pct < 45 ? InpBullColor : clrSilver), 0);
-         string o = "outside"; color oc = clrSilver;
-         if(px <= top - 0.62 * R && px >= top - 0.79 * R) { o = "IN BUY OTE"; oc = InpBullColor; }
-         if(px >= bot + 0.62 * R && px <= bot + 0.79 * R) { o = "IN SELL OTE"; oc = InpBearColor; }
-         AddRow("OTE 0.62-0.79", o, oc, 0);
-      }
-      v = NearestPOI(1, px, cc);  AddRow("Bull POI", v, cc, 0);
-      v = NearestPOI(-1, px, cc); AddRow("Bear POI", v, cc, 0);
-      AddRow("BSL above", NearestLiq(1, px), InpLiqColor, 0);
-      AddRow("SSL below", NearestLiq(-1, px), InpLiqColor, 0);
+      AddRow("TIME & PRICE", "", accent, 2);
       if(PeriodSeconds() <= 3600)
       {
          int s = SessIndex(TimeCurrent());
          AddRow("Session", s >= 0 ? SYM_DOT + " " + g_sessName[s] : "between sessions", s >= 0 ? g_sessClr[s] : clrSilver, 0);
+         int sbi = (PeriodSeconds() <= 1800) ? SBIndex(TimeCurrent()) : -1;
+         AddRow("Silver Bullet", sbi >= 0 ? SYM_DOT + " ACTIVE " + g_sbName[sbi] : "not active", sbi >= 0 ? clrGold : clrSilver, 0);
       }
       else AddRow("Session", "use M1-H1 chart", clrSilver, 0);
-      int h1 = HTFNow(0);
-      string bias; color bc;
-      if(g_sw.trend == 1 && h1 == 1)        { bias = "LOOK FOR BUYS @ discount POI"; bc = InpBullColor; }
-      else if(g_sw.trend == -1 && h1 == -1) { bias = "LOOK FOR SELLS @ premium POI"; bc = InpBearColor; }
-      else                                  { bias = "WAIT - HTF / LTF conflict"; bc = clrKhaki; }
-      AddRow("BIAS", bias, bc, 0);
-   }
-   else
-   {
-      AddRow("ICT MODEL 1 - LATEST SETUP", "", accent, 2);
+      if(rangeOk)
+      {
+         string o = "outside"; color oc = clrSilver;
+         if(px <= top - 0.62 * R && px >= top - 0.79 * R) { o = "IN BUY OTE"; oc = InpBullColor; }
+         if(px >= bot + 0.62 * R && px <= bot + 0.79 * R) { o = "IN SELL OTE"; oc = InpBearColor; }
+         AddRow("OTE 0.62-0.79", o, oc, 0);
+         AddRow("Prem / Disc", DoubleToString(pct, 1) + "% of range", (pct > 55) ? InpBearColor : (pct < 45 ? InpBullColor : clrSilver), 0);
+      }
+      AddRow("ICT MODEL 1 - LATEST", "", accent, 2);
       int nt = ArraySize(g_tr);
       if(nt > 0)
       {
@@ -2107,19 +2395,77 @@ void DrawDashboard(double px)
             AddRow(t.chk[k] ? "  [x]" : "  [ ]", g_chkName[k], t.chk[k] ? InpBullColor : clrDimGray, 0);
       }
       else AddRow("Setup", "none yet in history", clrSilver, 0);
-
-      AddRow("SUCCESS / FAILED STATISTICS", "", accent, 2);
-      v = StatStr(st_bosS, st_bosF, cc); AddRow("BOS", v, cc, 0);
-      v = StatStr(st_chS,  st_chF,  cc); AddRow("CHoCH", v, cc, 0);
-      v = StatStr(st_swS,  st_swF,  cc); AddRow("Liq Sweep", v, cc, 0);
-      v = StatStr(st_obS,  st_obF,  cc); AddRow("OB / MB", v, cc, 0);
-      v = StatStr(st_fvS,  st_fvF,  cc); AddRow("FVG", v, cc, 0);
+      v = StatStr(st_mdS, st_mdF, cc); AddRow("Model 1 stats", v, cc, 0);
+      AddRow("SMT", g_cmpOn ? (g_cmpOk ? IntegerToString(ArraySize(g_smt)) + " divergences" : "loading " + InpSMTSymbol)
+                            : "set SMT symbol in inputs", clrSilver, 0);
+      int h1 = HTFNow(0);
+      string bias; color bc;
+      if(g_sw.trend == 1 && h1 == 1)        { bias = "BUYS @ discount / OTE"; bc = InpBullColor; }
+      else if(g_sw.trend == -1 && h1 == -1) { bias = "SELLS @ premium / OTE"; bc = InpBearColor; }
+      else                                  { bias = "WAIT - HTF / LTF conflict"; bc = clrKhaki; }
+      AddRow("ICT BIAS", bias, bc, 0);
+   }
+   else if(pg == 2)     // ---------------- AMD ----------------
+   {
+      AddRow("TODAY (NY trading day)", "", accent, 2);
+      int n = ArraySize(g_amd);
+      if(!g_amdOk) AddRow("AMD", "use an M1-H1 chart", clrSilver, 0);
+      else if(n > 0)
+      {
+         SAmd a = g_amd[n - 1];
+         AddRow("Midnight open", a.moBar >= 0 ? Px(a.mo) + (px > a.mo ? "  price ABOVE" : "  price BELOW") : "not yet",
+                a.moBar >= 0 ? (px > a.mo ? InpBullColor : InpBearColor) : clrSilver, 0);
+         AddRow("A Accumulation", a.aS >= 0 ? Px(a.aLo) + " - " + Px(a.aHi) : "waiting for Asia", clrMediumPurple, 0);
+         string m = "no Judas swing yet";
+         if(a.mDir == 1)  m = "Asia LOW swept @ " + Px(a.mPx);
+         if(a.mDir == -1) m = "Asia HIGH swept @ " + Px(a.mPx);
+         AddRow("M Manipulation", m, a.mDir == 1 ? InpBullColor : (a.mDir == -1 ? InpBearColor : clrSilver), 0);
+         string d = "-";
+         if(a.state == 3)  d = "waiting: close back inside Asia + beyond midnight open";
+         if(a.state == 1)  d = "CONFIRMED - target " + Px(a.mDir == 1 ? a.aHi : a.aLo);
+         if(a.state == 2)  d = "TARGET HIT " + SYM_OK;
+         if(a.state == -1) d = "FAILED " + SYM_X;
+         AddRow("D Distribution", d, a.state == 2 || a.state == 1 ? TrendClr(a.mDir) : (a.state == -1 ? InpFailColor : clrSilver), 0);
+         AddRow("AMD BIAS", g_amdBias == 1 ? "BULLISH " + SYM_UP + " (after Judas low)" : (g_amdBias == -1 ? "BEARISH " + SYM_DN + " (after Judas high)" : "NONE yet"),
+                TrendClr(g_amdBias), 0);
+         AddRow("LAST DAYS", "", accent, 2);
+         for(int i = n - 2; i >= 0 && i >= n - 6; i--)
+         {
+            SAmd o = g_amd[i];
+            string r = "no setup";
+            color rc = clrSilver;
+            if(o.mDir != 0)
+            {
+               r = (o.mDir == 1 ? "Judas low " + SYM_UP : "Judas high " + SYM_DN);
+               if(o.state == 2)  { r += "  " + SYM_OK + " success"; rc = TrendClr(o.mDir); }
+               if(o.state == -1) { r += "  " + SYM_X + " failed";  rc = InpFailColor; }
+               if(o.state == 3)  r += "  not confirmed";
+            }
+            AddRow(TimeToString(g_t[o.eBar], TIME_DATE), r, rc, 0);
+         }
+      }
+      v = StatStr(st_amdS, st_amdF, cc); AddRow("AMD stats", v, cc, 0);
+   }
+   else                 // ---------------- PATTERNS ----------------
+   {
+      AddRow("RECENT PATTERNS", "", accent, 2);
+      int cnt = 0, pbias = 0;
+      for(int i = ArraySize(g_pt) - 1; i >= 0 && cnt < 6; i--)
+      {
+         SPat p = g_pt[i];
+         if(p.state == -2 || p.state == -3) continue;
+         cnt++;
+         string st = (p.state == 0) ? "forming" : (p.state == 1 ? "ACTIVE" : (p.state == 2 ? "target " + SYM_OK : "failed " + SYM_X));
+         if(p.state == 1 && pbias == 0) pbias = p.dir;
+         AddRow(g_patName[p.kind], st + "  " + IntegerToString(g_total - 2 - p.pb[p.n - 1]) + " bars",
+                p.state == -1 ? InpFailColor : TrendClr(p.dir), 0);
+      }
+      if(cnt == 0) AddRow("Patterns", "none in history", clrSilver, 0);
+      AddRow("SUCCESS / FAILED", "", accent, 2);
       v = StatStr(st_patS[0] + st_patS[1], st_patF[0] + st_patF[1], cc); AddRow("Double T/B", v, cc, 0);
       v = StatStr(st_patS[2] + st_patS[3], st_patF[2] + st_patF[3], cc); AddRow("H&S / iH&S", v, cc, 0);
       v = StatStr(st_patS[4] + st_patS[5], st_patF[4] + st_patF[5], cc); AddRow("Wedges", v, cc, 0);
-      v = StatStr(st_mdS, st_mdF, cc); AddRow("ICT Model 1", v, cc, 0);
-      AddRow("SMT", g_cmpOn ? (g_cmpOk ? IntegerToString(ArraySize(g_smt)) + " divergences found" : "loading " + InpSMTSymbol)
-                            : "set SMT symbol in inputs", clrSilver, 0);
+      AddRow("PATTERN BIAS", pbias == 1 ? "BULLISH pattern active" : (pbias == -1 ? "BEARISH pattern active" : "no active pattern"), TrendClr(pbias), 0);
    }
 
    int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 370;
@@ -2205,6 +2551,11 @@ void Compute()
    ArrayInitialize(SellBuf, EMPTY_VALUE);
    ArrayInitialize(TrendBuf, 0.0);
 
+   ArrayResize(g_inTr, g_total); ArrayResize(g_htfB, g_total); ArrayResize(g_pdz, g_total);
+   ArrayResize(g_amdB, g_total); ArrayResize(g_patB, g_total); ArrayResize(g_mdlB, g_total);
+   ArrayInitialize(g_inTr, 0); ArrayInitialize(g_htfB, 0); ArrayInitialize(g_pdz, 0);
+   ArrayInitialize(g_amdB, 0); ArrayInitialize(g_patB, 0); ArrayInitialize(g_mdlB, 0);
+
    for(int b = start; b <= last; b++)
    {
       UpdateEvents(b);
@@ -2218,7 +2569,17 @@ void Compute()
       DetectFVG(b);
       UpdateCands(b);
       TrendBuf[b] = g_sw.trend;
+      g_inTr[b] = g_in.trend;
+      g_htfB[b] = HTFAt(0, g_t[b]);
+      double rr = g_sw.trailTop - g_sw.trailBot;
+      if(g_sw.hasH && g_sw.hasL && rr > 0)
+      {
+         double q = (g_c[b] - g_sw.trailBot) / rr;
+         g_pdz[b] = (q < 0.45) ? 1 : (q > 0.55 ? -1 : 0);      // discount = bullish bias, premium = bearish
+      }
    }
+   ComputeAMD();
+   RecordSeries();
    ComputeStats();
 }
 
@@ -2263,13 +2624,13 @@ int OnInit()
       Print("SMC Pro: internal length must be >= 1 and smaller than swing length");
       return(INIT_PARAMETERS_INCORRECT);
    }
-   SetIndexBuffer(0, BuyBuf,   INDICATOR_DATA);
-   SetIndexBuffer(1, SellBuf,  INDICATOR_DATA);
-   SetIndexBuffer(2, TrendBuf, INDICATOR_DATA);
-   PlotIndexSetInteger(0, PLOT_ARROW, 233);
-   PlotIndexSetInteger(1, PLOT_ARROW, 234);
-   PlotIndexSetDouble(0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetDouble(1, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   SetIndexBuffer(BUF0 + 0, BuyBuf,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 1, SellBuf,  INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 2, TrendBuf, INDICATOR_DATA);
+   PlotIndexSetInteger(BUF0 + 0, PLOT_ARROW, 233);
+   PlotIndexSetInteger(BUF0 + 1, PLOT_ARROW, 234);
+   PlotIndexSetDouble(BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PlotIndexSetDouble(BUF0 + 1, PLOT_EMPTY_VALUE, EMPTY_VALUE);
 
    SYM_UP  = ShortToString(0x25B2);
    SYM_DN  = ShortToString(0x25BC);
@@ -2282,7 +2643,7 @@ int OnInit()
 
    LoadStates();
    DrawButtons();
-   IndicatorSetString(INDICATOR_SHORTNAME, "SMC ICT Structure Pro v2");
+   IndicatorSetString(INDICATOR_SHORTNAME, "SMC ICT Structure Pro v3");
    IndicatorSetInteger(INDICATOR_DIGITS, _Digits);
    g_lastBarTime = 0;
    return(INIT_SUCCEEDED);
@@ -2310,9 +2671,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    if(StringFind(sparam, bp) != 0) return;
    int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
    if(i >= 0 && i < NF) g_on[i] = !g_on[i];
-   else if(i == B_ALLON)  { for(int k = 0; k < NF; k++) g_on[k] = true; }
-   else if(i == B_ALLOFF) { for(int k = 0; k < NF; k++) g_on[k] = (k == F_DASH); }
-   else if(i == B_PAGE)   { g_page = 1 - g_page; }
+   else if(i == B_ALLON)  { for(int k = 0; k < NF; k++) if(InScope(k)) g_on[k] = true; }
+   else if(i == B_ALLOFF) { for(int k = 0; k < NF; k++) if(InScope(k) && k != F_DASH) g_on[k] = false; }
+   else if(i == B_PAGE)   { g_page = (g_page + 1) % 4; }
    SaveStates();
    DrawButtons();
    if(g_total > 10)

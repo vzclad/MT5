@@ -157,6 +157,27 @@ string g_kName[NK]  = {"Spring","Upthrust","Selling Climax","Buying Climax","Abs
                        "No Supply","No Demand","CVD Bull Div","CVD Bear Div"};
 string g_kShort[NK] = {"SPRING","UPTHRUST","SC","BC","ABS+","ABS-","NS","ND","DIV+","DIV-"};
 double g_kW[NK]     = {3, -3, 2, -2, 1.5, -1.5, 1, -1, 2, -2};
+string g_btnTip[NB] = {
+ "Whale bubbles: candles with 2.5x+ average volume. Bubble size = volume, green = buyers closed it high, red = sellers.",
+ "Volume Spread Analysis: SC/BC climax, ABS absorption (big volume, small range = big passive order), NS/ND no supply / no demand.",
+ "Wyckoff spring (false break below a range on volume) and upthrust (false break above).",
+ "Current Wyckoff trading range with an accumulation / distribution guess.",
+ "Session VWAP: the volume-weighted average price institutions benchmark their fills against.",
+ "VWAP +/-1 and 2 standard deviation bands: stretched vs fair price.",
+ "Anchored VWAP from the last major swing low and swing high: average entry of everyone since that turn.",
+ "Your own anchored VWAP (press SET ANCHOR, then click a candle).",
+ "Press, then click a candle to anchor the manual VWAP there.",
+ "Estimated delta (CVD) divergence: price makes a new extreme but buying/selling pressure does not.",
+ "Naked POCs: previous days' most traded prices that price has not revisited - magnets.",
+ "Retail average long / short entry prices from Myfxbook (needs the SmartMoney_Data_Feeder EA).",
+ "Show / hide the Whale panel (score, money flow, COT, retail, statistics)."};
+
+#ifndef SMSUITE
+#define BUF0 0
+int  Hub_Active()       { return -1; }
+bool Hub_Visible(int m) { return true; }
+#endif
+
 
 struct SEv { int kind; int bar; int dir; double level; double entry; double atr; int result; int rbar; int pbar; double pprice; };
 struct SBub { int bar; double rv; int sgn; };
@@ -198,6 +219,10 @@ int      st_s[NK], st_f[NK];
 string   SYM_OK, SYM_X, SYM_DOT, SYM_UP, SYM_DN;
 
 string g_dk[]; string g_dv[]; color g_dc[]; int g_dt[]; int g_dn = 0;
+
+// suite method 6 = WHALE (the panel button is common)
+bool On(int t)        { return g_on[t] && (t == T_PANEL || Hub_Visible(6)); }
+bool BtnShown(int i)  { int a = Hub_Active(); return a < 0 || a == 6; }
 
 //==================================================================
 // HELPERS
@@ -794,16 +819,16 @@ void DrawAll()
    g_obj = 0;
    if(g_total < 50) return;
    int from = IMax(g_start, g_total - InpDrawBars);
-   PlotIndexSetInteger(0, PLOT_DRAW_TYPE, g_on[T_WYK] || g_on[T_DIV] ? DRAW_ARROW : DRAW_NONE);
-   PlotIndexSetInteger(1, PLOT_DRAW_TYPE, g_on[T_WYK] || g_on[T_DIV] ? DRAW_ARROW : DRAW_NONE);
-   PlotIndexSetInteger(2, PLOT_DRAW_TYPE, g_on[T_VWAP] ? DRAW_LINE : DRAW_NONE);
-   for(int k = 3; k <= 6; k++) PlotIndexSetInteger(k, PLOT_DRAW_TYPE, g_on[T_BAND] ? DRAW_LINE : DRAW_NONE);
-   PlotIndexSetInteger(7, PLOT_DRAW_TYPE, g_on[T_AVA] ? DRAW_LINE : DRAW_NONE);
-   PlotIndexSetInteger(8, PLOT_DRAW_TYPE, g_on[T_AVA] ? DRAW_LINE : DRAW_NONE);
-   PlotIndexSetInteger(9, PLOT_DRAW_TYPE, g_on[T_AVM] ? DRAW_LINE : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 0, PLOT_DRAW_TYPE, On(T_WYK) || On(T_DIV) ? DRAW_ARROW : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 1, PLOT_DRAW_TYPE, On(T_WYK) || On(T_DIV) ? DRAW_ARROW : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 2, PLOT_DRAW_TYPE, On(T_VWAP) ? DRAW_LINE : DRAW_NONE);
+   for(int k = 3; k <= 6; k++) PlotIndexSetInteger(BUF0 + k, PLOT_DRAW_TYPE, On(T_BAND) ? DRAW_LINE : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 7, PLOT_DRAW_TYPE, On(T_AVA) ? DRAW_LINE : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 8, PLOT_DRAW_TYPE, On(T_AVA) ? DRAW_LINE : DRAW_NONE);
+   PlotIndexSetInteger(BUF0 + 9, PLOT_DRAW_TYPE, On(T_AVM) ? DRAW_LINE : DRAW_NONE);
 
    // whale bubbles
-   if(g_on[T_BUB])
+   if(On(T_BUB))
    {
       for(int i = 0; i < ArraySize(g_bub); i++)
       {
@@ -823,7 +848,7 @@ void DrawAll()
       SEv e = g_ev[i];
       if(e.bar < from) continue;
       bool isW = (e.kind <= 1), isV = (e.kind >= 2 && e.kind <= 7), isD = (e.kind >= 8);
-      if((isW && !g_on[T_WYK]) || (isV && !g_on[T_VSA]) || (isD && !g_on[T_DIV])) continue;
+      if((isW && !On(T_WYK)) || (isV && !On(T_VSA)) || (isD && !On(T_DIV))) continue;
       color c = (e.result == -1) ? InpNeutral : (e.dir == 1 ? InpBullColor : InpBearColor);
       string mk = (e.result == 1) ? " " + SYM_OK : (e.result == -1 ? " " + SYM_X : "");
       int sz = isW ? 8 : 6;
@@ -831,7 +856,7 @@ void DrawAll()
       Txt(g_t[e.bar], e.dir == 1 ? g_l[e.bar] - off : g_h[e.bar] + off, g_kShort[e.kind] + mk, c, sz,
           e.dir == 1 ? ANCHOR_UPPER : ANCHOR_LOWER);
    }
-   if(g_on[T_DIV])
+   if(On(T_DIV))
    {
       for(int i = 0; i < ArraySize(g_divA); i++)
       {
@@ -843,7 +868,7 @@ void DrawAll()
    }
 
    // trading range box
-   if(g_on[T_TR] && g_trHas)
+   if(On(T_TR) && g_trHas)
    {
       color c = (StringFind(g_trPhase, "ACCUM") == 0) ? InpBullColor : InpBearColor;
       Box(g_t[g_trB], g_trH, FT(3), g_trL, Blend(c, 0.6), false);
@@ -851,7 +876,7 @@ void DrawAll()
    }
 
    // naked POCs
-   if(g_on[T_NPOC])
+   if(On(T_NPOC))
    {
       for(int i = 0; i < ArraySize(g_np); i++)
       {
@@ -861,7 +886,7 @@ void DrawAll()
    }
 
    // retail average entry prices (Myfxbook)
-   if(g_on[T_RET] && g_mfOk)
+   if(On(T_RET) && g_mfOk)
    {
       datetime t1 = g_t[IMax(g_start, g_total - 80)];
       if(g_mfAvgL > 0)
@@ -878,13 +903,13 @@ void DrawAll()
 
    // anchored VWAP labels
    int lb = g_total - 1;
-   if(g_on[T_AVA])
+   if(On(T_AVA))
    {
       if(g_alBar >= 0) Txt(FT(1), BufAL[lb], "AVWAP (swing low)", InpBullColor, 7, ANCHOR_LEFT);
       if(g_ahBar >= 0) Txt(FT(1), BufAH[lb], "AVWAP (swing high)", InpBearColor, 7, ANCHOR_LEFT);
    }
-   if(g_on[T_AVM] && BufAM[lb] != EMPTY_VALUE) Txt(FT(1), BufAM[lb], "AVWAP (manual)", clrAqua, 7, ANCHOR_LEFT);
-   if(g_on[T_VWAP] && BufVW[lb] != EMPTY_VALUE) Txt(FT(1), BufVW[lb], "VWAP", clrGold, 7, ANCHOR_LEFT);
+   if(On(T_AVM) && BufAM[lb] != EMPTY_VALUE) Txt(FT(1), BufAM[lb], "AVWAP (manual)", clrAqua, 7, ANCHOR_LEFT);
+   if(On(T_VWAP) && BufVW[lb] != EMPTY_VALUE) Txt(FT(1), BufVW[lb], "VWAP", clrGold, 7, ANCHOR_LEFT);
    // keep buttons and panel above the freshly drawn chart objects
    ObjectsDeleteAll(0, PFX + "D_");
    g_prevRows = 0;
@@ -895,7 +920,7 @@ void DrawAll()
 //==================================================================
 // BUTTONS / PANEL
 //==================================================================
-string GVName(string k) { return PFX + IntegerToString(ChartID()) + "_" + k; }
+string GVName(string k) { return PFX + "v3_" + IntegerToString(ChartID()) + "_" + k; }
 
 void LoadStates()
 {
@@ -904,7 +929,7 @@ void LoadStates()
       string n = GVName(IntegerToString(i));
       g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : (i != T_SET && i != T_BAND);
    }
-   g_on[T_SET] = false;
+   On(T_SET) = false;
    string a = GVName("anchor");
    g_manAnchor = GlobalVariableCheck(a) ? (datetime)(long)GlobalVariableGet(a) : 0;
 }
@@ -960,6 +985,7 @@ void DrawButtons()
    for(int i = 0; i < NB; i++)
    {
       string n = PFX + "B_" + IntegerToString(i);
+      if(!BtnShown(i)) { ObjectDelete(0, n); continue; }
       if(ObjectFind(0, n) < 0)
       {
          ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
@@ -977,6 +1003,7 @@ void DrawButtons()
       string t = g_btnTxt[i];
       if(i == T_SET) t = g_armed ? "CLICK CANDLE..." : "SET ANCHOR";
       ObjectSetString(0, n, OBJPROP_TEXT, t);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, g_btnTip[i]);
       color bg = g_on[i] ? C'70,40,120' : C'45,45,55';
       if(i == T_SET) bg = g_armed ? C'150,90,0' : C'30,60,110';
       ObjectSetInteger(0, n, OBJPROP_BGCOLOR, bg);
@@ -1019,7 +1046,7 @@ string StatStr(int s, int f, color &c)
 
 void DrawPanel(double px)
 {
-   if(!g_on[T_PANEL] || g_total < 50)
+   if(!On(T_PANEL) || g_total < 50 || !BtnShown(0))
    {
       ObjectsDeleteAll(0, PFX + "D_");
       g_prevRows = 0;
@@ -1154,20 +1181,20 @@ void DrawPanel(double px)
 //==================================================================
 int OnInit()
 {
-   SetIndexBuffer(0, BufBull, INDICATOR_DATA);
-   SetIndexBuffer(1, BufBear, INDICATOR_DATA);
-   SetIndexBuffer(2, BufVW,   INDICATOR_DATA);
-   SetIndexBuffer(3, BufU1,   INDICATOR_DATA);
-   SetIndexBuffer(4, BufD1,   INDICATOR_DATA);
-   SetIndexBuffer(5, BufU2,   INDICATOR_DATA);
-   SetIndexBuffer(6, BufD2,   INDICATOR_DATA);
-   SetIndexBuffer(7, BufAL,   INDICATOR_DATA);
-   SetIndexBuffer(8, BufAH,   INDICATOR_DATA);
-   SetIndexBuffer(9, BufAM,   INDICATOR_DATA);
-   SetIndexBuffer(10, BufCVD, INDICATOR_DATA);
-   for(int i = 0; i < 11; i++) PlotIndexSetDouble(i, PLOT_EMPTY_VALUE, EMPTY_VALUE);
-   PlotIndexSetInteger(0, PLOT_ARROW, 233);
-   PlotIndexSetInteger(1, PLOT_ARROW, 234);
+   SetIndexBuffer(BUF0 + 0, BufBull, INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 1, BufBear, INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 2, BufVW,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 3, BufU1,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 4, BufD1,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 5, BufU2,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 6, BufD2,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 7, BufAL,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 8, BufAH,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 9, BufAM,   INDICATOR_DATA);
+   SetIndexBuffer(BUF0 + 10, BufCVD, INDICATOR_DATA);
+   for(int i = 0; i < 11; i++) PlotIndexSetDouble(BUF0 + i, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PlotIndexSetInteger(BUF0 + 0, PLOT_ARROW, 233);
+   PlotIndexSetInteger(BUF0 + 1, PLOT_ARROW, 234);
    SYM_OK = ShortToString(0x221A); SYM_X = ShortToString(0x00D7); SYM_DOT = ShortToString(0x25CF);
    SYM_UP = ShortToString(0x25B2); SYM_DN = ShortToString(0x25BC);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Whale Detector");
@@ -1205,7 +1232,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
       {
          g_manAnchor = t;
          g_armed = false;
-         g_on[T_AVM] = true;
+         On(T_AVM) = true;
          SaveStates();
          if(g_total > 0) { ComputeManualAVWAP(); DrawAll(); DrawPanel(g_c[g_total - 1]); }
          DrawButtons();
