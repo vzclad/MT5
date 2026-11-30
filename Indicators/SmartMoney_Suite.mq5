@@ -121,6 +121,7 @@ input int    InpHubY        = 18;     // Signal bar Y
 input int    InpHubStrong   = 5;      // Methods that must agree for STRONG BUY / SELL
 input bool   InpHubAlerts   = true;   // Alert when the overall signal changes
 input bool   InpHubWeighted = true;   // Evidence-weighted overall score (false = simple vote count)
+input double InpHubMaxCost  = 0.20;   // Cost veto: spread above this share of the stop (AI outcome x ATR) forces WAIT
 
 
 //==================================================================
@@ -9056,6 +9057,23 @@ bool Hub_NewsBlackout(string &why)
    return false;
 }
 
+// research (03 liquidity, discussion 4/5): when the spread is a big part of the stop, the
+// break-even win rate becomes unrealistic, so no signal is shown
+bool Hub_CostVeto(string &why)
+{
+   if(InpHubMaxCost <= 0 || SMC_g_total < 3 || ArraySize(SMC_g_atr) < SMC_g_total) return false;
+   double atrv = SMC_g_atr[SMC_g_total - 2] * InpAIATR;
+   if(atrv <= 0) return false;
+   double spr = (double)SymbolInfoInteger(_Symbol, SYMBOL_SPREAD) * _Point;
+   double r = spr / atrv;
+   if(r > InpHubMaxCost)
+   {
+      why = StringFormat("COST: spread is %.0f%% of the stop", 100.0 * r);
+      return true;
+   }
+   return false;
+}
+
 bool Hub_RiskStop(string &why)
 {
 #ifdef HAS_RK_STATUS
@@ -9113,7 +9131,7 @@ void Hub_Compute()
    }
    // hard vetoes: news blackout and the risk guard always win
    string vw = "";
-   g_hubVeto = Hub_NewsBlackout(vw) || Hub_RiskStop(vw);
+   g_hubVeto = Hub_NewsBlackout(vw) || Hub_RiskStop(vw) || Hub_CostVeto(vw);
    g_hubVetoWhy = vw;
    if(g_hubVeto) o = 0;
    // grade: A+ needs the proven-edge layer and the AI to agree

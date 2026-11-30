@@ -105,3 +105,4 @@ input int    InpHubY        = 18;     // Signal bar Y
 input int    InpHubStrong   = 5;      // Methods that must agree for STRONG BUY / SELL
 input bool   InpHubAlerts   = true;   // Alert when the overall signal changes
 input bool   InpHubWeighted = true;   // Evidence-weighted overall score (false = simple vote count)
+input double InpHubMaxCost  = 0.20;   // Cost veto: spread above this share of the stop (AI outcome x ATR) forces WAIT
