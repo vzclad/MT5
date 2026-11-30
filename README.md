@@ -5,6 +5,9 @@
 | `Indicators/SMC_ICT_Structure_Pro.mq5` | **v2**: advanced SMC / ICT suite with an ON/OFF button for every module |
 | `Indicators/OrderFlow_Liquidity_Map.mq5` | Where buyers and sellers are waiting, and how many (estimated, OANDA order book, or broker DOM) |
 | `Experts/OANDA_OrderBook_Feeder.mq5` | Optional EA that downloads OANDA's real order book for the indicator |
+| `Indicators/SmartMoney_Whale_Detector.mq5` | Finds big players: whale bubbles, VSA, Wyckoff spring/upthrust, CVD divergence, VWAP/AVWAP, naked POC, OBV/A-D/CMF/SMI, COT, retail sentiment, Whale Score |
+| `Experts/SmartMoney_Data_Feeder.mq5` | Optional EA: CFTC COT report (free) + Myfxbook retail sentiment (free account) |
+| `docs/API_SETUP_GUIDE.md` | **Start here for live data:** which API, where to get it, what to whitelist, what to attach |
 | `docs/research_smc_ict.md` | Research rulebook: structure, POIs, liquidity, time, ICT models, chart patterns, sources |
 | `docs/research_orderflow.md` | Research: order book, DOM, volume profile, which data exists for MT5, server question |
 
@@ -133,3 +136,33 @@ A VPS or relay server is only useful in three cases:
 - you run MT5 on Mac/Wine, where WebRequest can be unreliable.
 
 Never share `.set` files that contain your token.
+
+---
+
+## 3. SmartMoney Whale Detector
+
+Buttons:
+
+- **On the chart:** `WHALE BUBBLES` · `VSA` · `WYCKOFF` · `RANGE BOX` · `NAKED POC`
+- **VWAP:** `VWAP` · `VWAP BANDS` · `AVWAP AUTO` · `AVWAP MANUAL` · `SET ANCHOR` (press it, then click a candle)
+- **Signals and panel:** `CVD DIV` · `RETAIL AVG` · `PANEL`
+
+| Signal | Meaning | Success | Failed |
+|---|---|---|---|
+| Whale bubble | Bar volume ≥ 2.5× average (bubble size = volume) | - | - |
+| Spring / Upthrust | False break of a trading range on volume (Wyckoff) | 1.5 ATR move | close beyond the wick |
+| SC / BC | Selling / buying climax at new lows / highs | 1.5 ATR reversal | close beyond the extreme |
+| ABS+ / ABS- | High volume, narrow range = absorption / stopping volume | 1.5 ATR move | close beyond the bar |
+| NS / ND | No supply / no demand: weak low-volume pullback | 1.5 ATR move | close beyond the bar |
+| DIV+ / DIV- | Price makes LL/HH but estimated CVD does not | 1.5 ATR move | close beyond the pivot |
+
+The panel shows:
+- **Whale Score** (−100…+100);
+- VWAP and AVWAP status, and naked POCs;
+- Chaikin Money Flow, OBV and A/D divergence, Smart Money Index, Wyckoff range phase;
+- COT index, retail sentiment (contrarian), OANDA positions and trapped traders;
+- success / failed statistics per signal.
+
+Volume on forex/CFD is **tick volume**, an activity proxy. Delta is estimated from the candle's close location. These signals are clues, not certainties.
+
+See `docs/API_SETUP_GUIDE.md` for connecting COT, Myfxbook and OANDA.
