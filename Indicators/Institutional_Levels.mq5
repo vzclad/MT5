@@ -836,7 +836,7 @@ void DrawPanel(double px)
       string st = "inside";
       if(px > g_ib[n - 1].hi) st = "ABOVE IB high";
       if(px < g_ib[n - 1].lo) st = "BELOW IB low";
-      AddRow(g_ibToday ? "Today IB" : "Last IB",Px(g_ib[n - 1].lo) + " - " + Px(g_ib[n - 1].hi) + "  " + st, txt, 0);
+      AddRow(g_ibToday ? "Today IB" : "Last IB", Px(g_ib[n - 1].lo) + " - " + Px(g_ib[n - 1].hi) + "  " + st, txt, 0);
       int tot = g_ibUp + g_ibDn + g_ibBoth + g_ibNone;
       AddRow("IB break stats", "up " + Pct(g_ibUp, tot) + " | down " + Pct(g_ibDn, tot) + " | both " + Pct(g_ibBoth, tot) + " | none " + Pct(g_ibNone, tot), txt, 0);
    }

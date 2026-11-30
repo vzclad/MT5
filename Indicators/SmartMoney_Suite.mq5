@@ -6382,7 +6382,7 @@ void BK_DrawPanel(double px)
       string st = "inside";
       if(px > BK_g_ib[n - 1].hi) st = "ABOVE IB high";
       if(px < BK_g_ib[n - 1].lo) st = "BELOW IB low";
-      BK_AddRow(BK_g_ibToday ? "Today IB" : "Last IB",BK_Px(BK_g_ib[n - 1].lo) + " - " + BK_Px(BK_g_ib[n - 1].hi) + "  " + st, txt, 0);
+      BK_AddRow(BK_g_ibToday ? "Today IB" : "Last IB", BK_Px(BK_g_ib[n - 1].lo) + " - " + BK_Px(BK_g_ib[n - 1].hi) + "  " + st, txt, 0);
       int tot = BK_g_ibUp + BK_g_ibDn + BK_g_ibBoth + BK_g_ibNone;
       BK_AddRow("IB break stats", "up " + BK_Pct(BK_g_ibUp, tot) + " | down " + BK_Pct(BK_g_ibDn, tot) + " | both " + BK_Pct(BK_g_ibBoth, tot) + " | none " + BK_Pct(BK_g_ibNone, tot), txt, 0);
    }
