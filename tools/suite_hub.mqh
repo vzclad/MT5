@@ -6,7 +6,7 @@
 //==================================================================
 #define HUB_PFX "SMHUB_"
 #define HUB_NM  9
-#define HUB_NA  -9
+#define HUB_NA  (-9)
 
 string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
 string   g_hubLearn[HUB_NM] =
@@ -271,7 +271,7 @@ void AI_Features(int b, double &x[])
    }
    x[6] = (ws > 1.5) ? 1 : (ws < -1.5 ? -1 : 0);
    x[7] = SMC_g_pdz[b];
-   x[8] = (WH_BufVW[b] != EMPTY_VALUE && WH_BufVW[b] > 0) ? (SMC_g_c[b] > WH_BufVW[b] ? 1 : -1) : 0;
+   x[8] = (b < ArraySize(WH_BufVW) && WH_BufVW[b] != EMPTY_VALUE && WH_BufVW[b] > 0) ? (SMC_g_c[b] > WH_BufVW[b] ? 1 : -1) : 0;
 }
 
 int AI_Label(int b)
@@ -321,15 +321,19 @@ void AI_Run()
    g_aiOk = false;
    g_aiVote = HUB_NA;
    if(!InpAI) { g_aiMsg = "AI learning is off (inputs)"; return; }
-   if(SMC_g_total < 300 || ArraySize(SMC_g_inTr) < SMC_g_total || ArraySize(WH_g_cvd) < WH_g_total) { g_aiMsg = "waiting for data"; return; }
+   if(SMC_g_total < 300 || OF_g_total != SMC_g_total || WH_g_total != SMC_g_total ||
+      ArraySize(SMC_g_inTr) < SMC_g_total || ArraySize(SMC_g_atr) < SMC_g_total ||
+      ArraySize(WH_g_cvd) < WH_g_total || ArraySize(WH_g_v) < WH_g_total || ArraySize(OF_g_lvK) != ArraySize(OF_g_lvP))
+   { g_aiMsg = "waiting for data"; return; }
    int last = SMC_g_total - 2;
    int from = MathMax(MathMax(SMC_g_start, OF_g_start), WH_g_start) + 30;
    int to   = last - InpAIHorizon;
    if(to - from < 150) { g_aiMsg = "not enough history (scroll back / more bars)"; return; }
    double X[];
-   int Y[];
+   int Y[], B[];
    ArrayResize(X, (to - from + 1) * AI_NF);
    ArrayResize(Y, to - from + 1);
+   ArrayResize(B, to - from + 1);
    double x[];
    ArrayResize(x, AI_NF);
    int hitS[], hitN[];
@@ -347,23 +351,27 @@ void AI_Run()
          if(x[f] != 0) { hitN[f]++; if((int)x[f] == y) hitS[f]++; }
       }
       Y[n] = (y == 1) ? 1 : 0;
+      B[n] = b;
       n++;
    }
    if(n < 100) { g_aiMsg = "too few clear moves to learn from"; return; }
-   // walk-forward test
+   // walk-forward test; the first InpAIHorizon bars after the training block are skipped
+   // because their outcome window overlaps the training labels (no leakage)
    int ntr = (int)(n * 0.7);
+   int embargo = B[ntr - 1] + InpAIHorizon;
    double w[];
    AI_Train(X, Y, ntr, w);
-   int ok = 0, cnt = 0, ones = 0;
+   int ok = 0, cnt = 0, ones = 0, nt = 0;
    for(int i = ntr; i < n; i++)
    {
+      if(B[i] <= embargo) continue;
+      nt++;
       ones += Y[i];
       double p = AI_Prob(w, X, i);
       if(MathAbs(p - 0.5) < InpAIMinEdge) continue;
       cnt++;
       if((p > 0.5 ? 1 : 0) == Y[i]) ok++;
    }
-   int nt = n - ntr;
    g_aiTestN = cnt;
    g_aiAcc   = (cnt > 0) ? 100.0 * ok / cnt : 0;
    g_aiBase  = (nt > 0) ? 100.0 * MathMax(ones, nt - ones) / nt : 50;
@@ -666,7 +674,8 @@ int OnCalculate(const int rates_total,
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
-   if(prev_calculated == 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
+   if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
+   else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)
    {

@@ -14,7 +14,7 @@
 //+------------------------------------------------------------------+
 #property copyright   "vzclad"
 #property version     "1.00"
-#property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment + overall confluence signal"
+#property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
 #property indicator_buffers 20
 #property indicator_plots   20
@@ -1865,7 +1865,7 @@ void SMC_DrawOneZone(int i, int cat, bool used)
 
 void SMC_DrawZoneCat(int cat, int feature)
 {
-   if(!SMC_g_on[feature]) return;
+   if(!SMC_On(feature)) return;
    double px = SMC_g_c[SMC_g_total - 1];
    double lim = SMC_InpProxATR * SMC_g_atr[SMC_g_total - 2];
    int n = ArraySize(SMC_g_z);
@@ -2213,7 +2213,7 @@ bool SMC_BtnShown(int i)
 
 int SMC_BtnRows()
 {
-   int cols = SMC_InpPanelRight ? SMC_InpBtnCols : SMC_InpBtnPerRow, c = 0;
+   int cols = SMC_IMax(1, SMC_InpPanelRight ? SMC_InpBtnCols : SMC_InpBtnPerRow), c = 0;
    for(int i = 0; i < SMC_NB; i++) if(SMC_BtnShown(i)) c++;
    return (c + cols - 1) / cols;
 }
@@ -2256,7 +2256,7 @@ int SMC_PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - SMC_I
 void SMC_DrawButtons()
 {
    int h = 18, gap = 2;
-   int cols = SMC_InpPanelRight ? SMC_InpBtnCols : SMC_InpBtnPerRow;
+   int cols = SMC_IMax(1, SMC_InpPanelRight ? SMC_InpBtnCols : SMC_InpBtnPerRow);
    int bw   = SMC_InpPanelRight ? (SMC_InpPanelW - gap * (cols - 1)) / cols : SMC_InpBtnW;
    int x0   = SMC_InpPanelRight ? SMC_PanelX() : SMC_InpBtnX;
    int y0   = SMC_InpPanelRight ? SMC_InpPanelY : SMC_InpBtnY;
@@ -2391,7 +2391,7 @@ void SMC_DrawDashboard(double px)
    if(pg > 3) { ObjectsDeleteAll(0, SMC_PFX + "D_"); SMC_g_prevRows = 0; return; }
    if(pg < 0) pg = SMC_g_page;
    SMC_g_dn = 0;
-   color accent = clrGold, txt = C'200,205,215', cc;
+   color accent = clrGold, txt = C'200,205,215', cc = clrSilver;
    string v;
    string ttl[4] = {"SMC - SMART MONEY CONCEPTS", "ICT - INNER CIRCLE TRADER", "AMD - POWER OF 3", "CHART PATTERNS"};
    SMC_AddRow(ttl[pg], "", accent, 1);
@@ -2562,7 +2562,7 @@ void SMC_DrawDashboard(double px)
    int x  = SMC_InpPanelRight ? SMC_PanelX() : SMC_InpBtnX;
    int y  = (SMC_InpPanelRight ? SMC_InpPanelY : SMC_InpBtnY) + SMC_BtnRows() * 20 + 4;
    int vx = 112;
-   SMC_WrapRows((int)((W - vx - 8) / (SMC_InpFontSize * 0.75)));
+   SMC_WrapRows((int)((W - vx - 8) / (SMC_IMax(1, SMC_InpFontSize) * 0.75)));
    string bg = SMC_PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -4847,10 +4847,10 @@ void WH_LoadMyfx()
    WH_g_mfShort = FileReadNumber(h);
    WH_g_mfAvgL  = FileReadNumber(h);
    WH_g_mfAvgS  = FileReadNumber(h);
-   WH_g_mfPosL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   WH_g_mfPosS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   WH_g_mfVolL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   WH_g_mfVolS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   WH_g_mfPosL  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   WH_g_mfPosS  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   WH_g_mfVolL  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   WH_g_mfVolS  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
    FileClose(h);
    WH_g_mfOk = (WH_g_mfLong + WH_g_mfShort > 0);
 }
@@ -4884,7 +4884,7 @@ void WH_LoadPositionBook()
 void WH_Compute()
 {
    int last = WH_g_total - 2;
-   WH_g_start = WH_IMax(WH_InpVolLen + WH_InpRangeLen + 5, WH_g_total - WH_InpBars);
+   WH_g_start = WH_IMax(WH_InpVolLen + WH_InpRangeLen + 5, WH_g_total - WH_IMax(WH_InpBars, 50));
    int a0 = WH_IMax(1, WH_g_start - 60);
    ArrayResize(WH_g_atr, WH_g_total); ArrayResize(WH_g_avgV, WH_g_total); ArrayResize(WH_g_avgR, WH_g_total);
    ArrayResize(WH_g_cvd, WH_g_total); ArrayResize(WH_g_obv, WH_g_total); ArrayResize(WH_g_ad, WH_g_total);
@@ -5166,7 +5166,7 @@ void WH_LoadStates()
       string n = WH_GVName(IntegerToString(i));
       WH_g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : (i != WH_T_SET && i != WH_T_BAND);
    }
-   WH_On(WH_T_SET) = false;
+   WH_g_on[WH_T_SET] = false;
    string a = WH_GVName("anchor");
    WH_g_manAnchor = GlobalVariableCheck(a) ? (datetime)(long)GlobalVariableGet(a) : 0;
 }
@@ -5210,12 +5210,12 @@ void WH_WrapRows(int maxc)
    WH_g_dn = n;
 }
 
-int WH_PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - WH_InpPanelW - 10; }
+int WH_PanelX() { return WH_IMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - WH_InpPanelW - 10); }
 
 void WH_DrawButtons()
 {
    int h = 18, gap = 2;
-   int perRow = WH_InpPanelRight ? WH_InpBtnCols : 7;
+   int perRow = WH_InpPanelRight ? WH_IMax(1, WH_InpBtnCols) : 7;
    int w  = WH_InpPanelRight ? (WH_InpPanelW - gap * (perRow - 1)) / perRow : 74;
    int x0 = WH_InpPanelRight ? WH_PanelX() : WH_InpBtnX;
    int y0 = WH_InpPanelRight ? WH_InpPanelY : WH_InpBtnY;
@@ -5290,7 +5290,7 @@ void WH_DrawPanel(double px)
       return;
    }
    WH_g_dn = 0;
-   color txt = C'200,205,215', acc = clrGold, cc;
+   color txt = C'200,205,215', acc = clrGold, cc = clrNONE;
    WH_AddRow("SMART MONEY / WHALE DETECTOR", "", acc, 1);
 
    string bar = "";
@@ -5376,12 +5376,13 @@ void WH_DrawPanel(double px)
    v = WH_StatStr(WH_st_s[6] + WH_st_s[7], WH_st_f[6] + WH_st_f[7], cc); WH_AddRow("No Supply/Demand", v, cc, 0);
    v = WH_StatStr(WH_st_s[8] + WH_st_s[9], WH_st_f[8] + WH_st_f[9], cc); WH_AddRow("CVD divergence", v, cc, 0);
 
-   int rows = WH_InpPanelRight ? (WH_NB + WH_InpBtnCols - 1) / WH_InpBtnCols : 2;
+   int cols = WH_IMax(1, WH_InpBtnCols);
+   int rows = WH_InpPanelRight ? (WH_NB + cols - 1) / cols : 2;
    int rh = WH_InpFontSize + 7, W = WH_InpPanelRight ? WH_InpPanelW : 400;
    int x  = WH_InpPanelRight ? WH_PanelX() : WH_InpBtnX;
    int y  = (WH_InpPanelRight ? WH_InpPanelY : WH_InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   WH_WrapRows((int)((W - vx - 8) / (WH_InpFontSize * 0.75)));
+   WH_WrapRows((int)((W - vx - 8) / (WH_IMax(1, WH_InpFontSize) * 0.75)));
    string bg = WH_PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -5461,15 +5462,15 @@ void WH_OnTimer()
 
 void WH_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
-   if(id == CHARTEVENT_CHART_CHANGE && WH_g_total > 50) { WH_DrawButtons(); WH_DrawPanel(WH_g_c[WH_g_total - 1]); ChartRedraw(); return; }
+   if(id == CHARTEVENT_CHART_CHANGE) { WH_DrawButtons(); if(WH_g_total > 0) WH_DrawPanel(WH_g_c[WH_g_total - 1]); ChartRedraw(); return; }
    if(id == CHARTEVENT_CLICK && WH_g_armed && GetTickCount64() - WH_g_armTick > 400)
    {
-      int sub; datetime t; double p;
+      int sub = 0; datetime t = 0; double p = 0;
       if(ChartXYToTimePrice(0, (int)lparam, (int)dparam, sub, t, p) && sub == 0)
       {
          WH_g_manAnchor = t;
          WH_g_armed = false;
-         WH_On(WH_T_AVM) = true;
+         WH_g_on[WH_T_AVM] = true;
          WH_SaveStates();
          if(WH_g_total > 0) { WH_ComputeManualAVWAP(); WH_DrawAll(); WH_DrawPanel(WH_g_c[WH_g_total - 1]); }
          WH_DrawButtons();
@@ -5652,7 +5653,7 @@ bool BK_BtnShown(int i) { int a = Hub_Active(); return a < 0 || a == 8; }
 
 struct BK_SIB { datetime t0; datetime t1; datetime dayEnd; double hi; double lo; int brk; };   // brk: 1 up, -1 down, 2 both
 
-double   BkBuf[];
+double   BK_BkBuf[];
 double   BK_g_o[], BK_g_h[], BK_g_l[], BK_g_c[];
 datetime BK_g_t[];
 int      BK_g_total = 0;
@@ -6060,8 +6061,8 @@ void BK_Compute()
    BK_ComputeIntermarket();
    BK_ComputeSeasonality();
    BK_ComputeVote();
-   ArrayInitialize(BkBuf, EMPTY_VALUE);
-   BkBuf[BK_g_total - 1] = BK_g_vote;
+   ArrayInitialize(BK_BkBuf, EMPTY_VALUE);
+   BK_BkBuf[BK_g_total - 1] = BK_g_vote;
 }
 
 //==================================================================
@@ -6388,7 +6389,7 @@ string BK_Arrow(int d) { return d > 0 ? BK_SYM_UP : (d < 0 ? BK_SYM_DN : "-"); }
 //==================================================================
 int BK_OnInit()
 {
-   SetIndexBuffer(BK_BUF0 + 0, BkBuf, INDICATOR_DATA);
+   SetIndexBuffer(BK_BUF0 + 0, BK_BkBuf, INDICATOR_DATA);
    PlotIndexSetDouble(BK_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    BK_SYM_UP = ShortToString(0x25B2); BK_SYM_DN = ShortToString(0x25BC); BK_SYM_DOT = ShortToString(0x25CF);
    BK_LoadStates();
@@ -6470,7 +6471,7 @@ int BK_OnCalculate(const int rates_total,
 //==================================================================
 #define HUB_PFX "SMHUB_"
 #define HUB_NM  9
-#define HUB_NA  -9
+#define HUB_NA  (-9)
 
 string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
 string   g_hubLearn[HUB_NM] =
@@ -6735,7 +6736,7 @@ void AI_Features(int b, double &x[])
    }
    x[6] = (ws > 1.5) ? 1 : (ws < -1.5 ? -1 : 0);
    x[7] = SMC_g_pdz[b];
-   x[8] = (WH_BufVW[b] != EMPTY_VALUE && WH_BufVW[b] > 0) ? (SMC_g_c[b] > WH_BufVW[b] ? 1 : -1) : 0;
+   x[8] = (b < ArraySize(WH_BufVW) && WH_BufVW[b] != EMPTY_VALUE && WH_BufVW[b] > 0) ? (SMC_g_c[b] > WH_BufVW[b] ? 1 : -1) : 0;
 }
 
 int AI_Label(int b)
@@ -6785,15 +6786,19 @@ void AI_Run()
    g_aiOk = false;
    g_aiVote = HUB_NA;
    if(!InpAI) { g_aiMsg = "AI learning is off (inputs)"; return; }
-   if(SMC_g_total < 300 || ArraySize(SMC_g_inTr) < SMC_g_total || ArraySize(WH_g_cvd) < WH_g_total) { g_aiMsg = "waiting for data"; return; }
+   if(SMC_g_total < 300 || OF_g_total != SMC_g_total || WH_g_total != SMC_g_total ||
+      ArraySize(SMC_g_inTr) < SMC_g_total || ArraySize(SMC_g_atr) < SMC_g_total ||
+      ArraySize(WH_g_cvd) < WH_g_total || ArraySize(WH_g_v) < WH_g_total || ArraySize(OF_g_lvK) != ArraySize(OF_g_lvP))
+   { g_aiMsg = "waiting for data"; return; }
    int last = SMC_g_total - 2;
    int from = MathMax(MathMax(SMC_g_start, OF_g_start), WH_g_start) + 30;
    int to   = last - InpAIHorizon;
    if(to - from < 150) { g_aiMsg = "not enough history (scroll back / more bars)"; return; }
    double X[];
-   int Y[];
+   int Y[], B[];
    ArrayResize(X, (to - from + 1) * AI_NF);
    ArrayResize(Y, to - from + 1);
+   ArrayResize(B, to - from + 1);
    double x[];
    ArrayResize(x, AI_NF);
    int hitS[], hitN[];
@@ -6811,23 +6816,27 @@ void AI_Run()
          if(x[f] != 0) { hitN[f]++; if((int)x[f] == y) hitS[f]++; }
       }
       Y[n] = (y == 1) ? 1 : 0;
+      B[n] = b;
       n++;
    }
    if(n < 100) { g_aiMsg = "too few clear moves to learn from"; return; }
-   // walk-forward test
+   // walk-forward test; the first InpAIHorizon bars after the training block are skipped
+   // because their outcome window overlaps the training labels (no leakage)
    int ntr = (int)(n * 0.7);
+   int embargo = B[ntr - 1] + InpAIHorizon;
    double w[];
    AI_Train(X, Y, ntr, w);
-   int ok = 0, cnt = 0, ones = 0;
+   int ok = 0, cnt = 0, ones = 0, nt = 0;
    for(int i = ntr; i < n; i++)
    {
+      if(B[i] <= embargo) continue;
+      nt++;
       ones += Y[i];
       double p = AI_Prob(w, X, i);
       if(MathAbs(p - 0.5) < InpAIMinEdge) continue;
       cnt++;
       if((p > 0.5 ? 1 : 0) == Y[i]) ok++;
    }
-   int nt = n - ntr;
    g_aiTestN = cnt;
    g_aiAcc   = (cnt > 0) ? 100.0 * ok / cnt : 0;
    g_aiBase  = (nt > 0) ? 100.0 * MathMax(ones, nt - ones) / nt : 50;
@@ -7130,7 +7139,8 @@ int OnCalculate(const int rates_total,
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
-   if(prev_calculated == 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
+   if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
+   else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)
    {

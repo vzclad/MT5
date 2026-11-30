@@ -610,10 +610,10 @@ void LoadMyfx()
    g_mfShort = FileReadNumber(h);
    g_mfAvgL  = FileReadNumber(h);
    g_mfAvgS  = FileReadNumber(h);
-   g_mfPosL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   g_mfPosS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   g_mfVolL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
-   g_mfVolS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfPosL  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   g_mfPosS  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   g_mfVolL  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
+   g_mfVolS  = (FileIsLineEnding(h) || FileIsEnding(h)) ? 0.0 : FileReadNumber(h);
    FileClose(h);
    g_mfOk = (g_mfLong + g_mfShort > 0);
 }
@@ -647,7 +647,7 @@ void LoadPositionBook()
 void Compute()
 {
    int last = g_total - 2;
-   g_start = IMax(InpVolLen + InpRangeLen + 5, g_total - InpBars);
+   g_start = IMax(InpVolLen + InpRangeLen + 5, g_total - IMax(InpBars, 50));
    int a0 = IMax(1, g_start - 60);
    ArrayResize(g_atr, g_total); ArrayResize(g_avgV, g_total); ArrayResize(g_avgR, g_total);
    ArrayResize(g_cvd, g_total); ArrayResize(g_obv, g_total); ArrayResize(g_ad, g_total);
@@ -929,7 +929,7 @@ void LoadStates()
       string n = GVName(IntegerToString(i));
       g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : (i != T_SET && i != T_BAND);
    }
-   On(T_SET) = false;
+   g_on[T_SET] = false;
    string a = GVName("anchor");
    g_manAnchor = GlobalVariableCheck(a) ? (datetime)(long)GlobalVariableGet(a) : 0;
 }
@@ -973,12 +973,12 @@ void WrapRows(int maxc)
    g_dn = n;
 }
 
-int PanelX() { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW - 10; }
+int PanelX() { return IMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - InpPanelW - 10); }
 
 void DrawButtons()
 {
    int h = 18, gap = 2;
-   int perRow = InpPanelRight ? InpBtnCols : 7;
+   int perRow = InpPanelRight ? IMax(1, InpBtnCols) : 7;
    int w  = InpPanelRight ? (InpPanelW - gap * (perRow - 1)) / perRow : 74;
    int x0 = InpPanelRight ? PanelX() : InpBtnX;
    int y0 = InpPanelRight ? InpPanelY : InpBtnY;
@@ -1053,7 +1053,7 @@ void DrawPanel(double px)
       return;
    }
    g_dn = 0;
-   color txt = C'200,205,215', acc = clrGold, cc;
+   color txt = C'200,205,215', acc = clrGold, cc = clrNONE;
    AddRow("SMART MONEY / WHALE DETECTOR", "", acc, 1);
 
    string bar = "";
@@ -1139,12 +1139,13 @@ void DrawPanel(double px)
    v = StatStr(st_s[6] + st_s[7], st_f[6] + st_f[7], cc); AddRow("No Supply/Demand", v, cc, 0);
    v = StatStr(st_s[8] + st_s[9], st_f[8] + st_f[9], cc); AddRow("CVD divergence", v, cc, 0);
 
-   int rows = InpPanelRight ? (NB + InpBtnCols - 1) / InpBtnCols : 2;
+   int cols = IMax(1, InpBtnCols);
+   int rows = InpPanelRight ? (NB + cols - 1) / cols : 2;
    int rh = InpFontSize + 7, W = InpPanelRight ? InpPanelW : 400;
    int x  = InpPanelRight ? PanelX() : InpBtnX;
    int y  = (InpPanelRight ? InpPanelY : InpBtnY) + rows * 20 + 4;
    int vx = 122;
-   WrapRows((int)((W - vx - 8) / (InpFontSize * 0.75)));
+   WrapRows((int)((W - vx - 8) / (IMax(1, InpFontSize) * 0.75)));
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -1224,15 +1225,15 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
-   if(id == CHARTEVENT_CHART_CHANGE && g_total > 50) { DrawButtons(); DrawPanel(g_c[g_total - 1]); ChartRedraw(); return; }
+   if(id == CHARTEVENT_CHART_CHANGE) { DrawButtons(); if(g_total > 0) DrawPanel(g_c[g_total - 1]); ChartRedraw(); return; }
    if(id == CHARTEVENT_CLICK && g_armed && GetTickCount64() - g_armTick > 400)
    {
-      int sub; datetime t; double p;
+      int sub = 0; datetime t = 0; double p = 0;
       if(ChartXYToTimePrice(0, (int)lparam, (int)dparam, sub, t, p) && sub == 0)
       {
          g_manAnchor = t;
          g_armed = false;
-         On(T_AVM) = true;
+         g_on[T_AVM] = true;
          SaveStates();
          if(g_total > 0) { ComputeManualAVWAP(); DrawAll(); DrawPanel(g_c[g_total - 1]); }
          DrawButtons();

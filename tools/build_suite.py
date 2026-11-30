@@ -24,7 +24,14 @@ MODULES = [
 HUB = "tools/suite_hub.mqh"
 OUT = "Indicators/SmartMoney_Suite.mq5"
 
-VAR_PATTERN = re.compile(r"^(g_\w+|st_\w+|SYM_\w+|Buf[A-Z]\w*|BuyBuf|SellBuf|TrendBuf)$")
+VAR_PATTERN = re.compile(r"^(g_\w+|st_\w+|SYM_\w+|Buf[A-Z]\w*|[A-Z]\w*Buf)$")
+# MQL5 built-ins an engine must never (re)define: renaming them would break every call
+BUILTINS = {"OnStart", "OnTick", "OnTrade", "Print", "Alert", "Comment", "ArraySize", "ArrayResize",
+            "ArrayCopy", "ArrayInitialize", "MathMax", "MathMin", "MathAbs", "MathRound", "ObjectCreate",
+            "ObjectDelete", "ObjectFind", "ObjectSetInteger", "ObjectSetDouble", "ObjectSetString",
+            "ChartRedraw", "SetIndexBuffer", "PlotIndexSetInteger", "PlotIndexSetDouble", "StringFormat",
+            "TimeCurrent", "iTime", "iOpen", "iHigh", "iLow", "iClose", "iBarShift", "CopyRates",
+            "CopyTicks", "EMPTY_VALUE", "Symbol", "Period", "Point", "Digits", "Bars"}
 TYPE_WORDS = r"(?:void|int|uint|bool|double|string|color|datetime|long|ulong|uchar|short|ENUM_\w+|S[A-Z]\w*)"
 FUNC_DEF = re.compile(r"^" + TYPE_WORDS + r"\s+&?\s*([A-Za-z_]\w*)\s*\(")
 
@@ -61,7 +68,7 @@ def collect_names(src):
     names = set()
     code = "".join(t for is_code, t in split_code(src) if is_code)
     names.update(re.findall(r"^\s*#define\s+(\w+)", src, re.M))
-    names.update(re.findall(r"\binput\s+(?!group\b)\w+\s+(\w+)\s*=", code))
+    names.update(re.findall(r"\bs?input\s+(?!group\b)\w+\s+(\w+)\s*=", code))
     names.update(re.findall(r"\bstruct\s+(\w+)", code))
     for m in re.finditer(r"\benum\s+(\w+)\s*\{(.*?)\}", src, re.S):
         names.add(m.group(1))
@@ -77,9 +84,20 @@ def collect_names(src):
     return {x for x in names if not x.startswith("Hub_") and x != "SMSUITE"}
 
 
+def struct_members(src):
+    """Member names declared inside the engine's struct bodies."""
+    code = "".join(t for is_code, t in split_code(src) if is_code)
+    members = set()
+    for m in re.finditer(r"\bstruct\s+\w+\s*\{(.*?)\}\s*;", code, re.S):
+        body = re.sub(r"\[[^\]]*\]", "", m.group(1))
+        members.update(re.findall(r"([A-Za-z_]\w*)\s*(?=[;,])", body))
+    return members
+
+
 def rename(src, prefix, names):
     out = []
-    word = re.compile(r"\b[A-Za-z_]\w*\b")
+    # never rename a member access (x.name): members of structs, MqlTick, CCanvas ... keep their names
+    word = re.compile(r"(?<![\w.])[A-Za-z_]\w*\b")
     for is_code, text in split_code(src):
         if is_code:
             text = word.sub(lambda m: prefix + "_" + m.group(0) if m.group(0) in names else m.group(0), text)
@@ -87,8 +105,32 @@ def rename(src, prefix, names):
     return "".join(out)
 
 
+def strip_standalone(src, path):
+    """Drop every '#ifndef SMSUITE ... #endif' block (nesting-aware); refuse '#else' in it."""
+    out, depth, blocks = [], 0, 0
+    for line in src.split("\n"):
+        s = line.strip()
+        if depth == 0:
+            if re.match(r"#ifndef\s+SMSUITE\b", s):
+                depth, blocks = 1, blocks + 1
+                continue
+            if re.match(r"#(ifdef\s+SMSUITE|if\b.*\bSMSUITE\b)", s):
+                sys.exit("ERROR %s: only '#ifndef SMSUITE' blocks are supported: %s" % (path, s))
+            out.append(line)
+            continue
+        if re.match(r"#if(n?def)?\b", s):
+            depth += 1
+        elif re.match(r"#(else|elif)\b", s) and depth == 1:
+            sys.exit("ERROR %s: '#else' inside '#ifndef SMSUITE' is not supported" % path)
+        elif re.match(r"#endif\b", s):
+            depth -= 1
+    if depth:
+        sys.exit("ERROR %s: unterminated '#ifndef SMSUITE' block" % path)
+    return "\n".join(out), blocks
+
+
 def module_body(prefix, path):
-    src = open(os.path.join(ROOT, path), encoding="utf-8").read()
+    src = open(os.path.join(ROOT, path), encoding="utf-8").read().replace("\r\n", "\n")
     lines = []
     for line in src.split("\n"):
         s = line.strip()
@@ -99,7 +141,15 @@ def module_body(prefix, path):
     src = "\n".join(lines)
     names = collect_names(src)          # collect first: BUF0 is defined only in the standalone block
     # standalone-only blocks (stubs, buffer base) are dropped: the suite provides them
-    src = re.sub(r"#ifndef SMSUITE\n.*?#endif\n", "", src, flags=re.S)
+    src, blocks = strip_standalone(src, path)
+    if blocks == 0:
+        sys.exit("ERROR %s: no '#ifndef SMSUITE' block (standalone BUF0 / Hub_ stubs)" % path)
+    bad = sorted(names & BUILTINS)
+    if bad:
+        sys.exit("ERROR %s: engine defines MQL5 built-in name(s) %s" % (path, bad))
+    clash = sorted(names & struct_members(src))
+    if clash:
+        sys.exit("ERROR %s: struct member(s) %s share a name with a global; rename one of them" % (path, clash))
     return rename(src, prefix, names), names
 
 
@@ -128,8 +178,28 @@ def main():
     dup_d = sorted({d for d in defs if defs.count(d) > 1})
     dup_f = sorted({f for f in funcs if funcs.count(f) > 1})
     # macros legitimately repeated inside #ifndef blocks of the engines are allowed
-    if dup_d or dup_f:
-        print("DUPLICATES  macros:", dup_d, " functions:", dup_f)
+    # global variables declared at column 0 (initializers {...} removed first)
+    gvars = []
+    gdecl = re.compile(r"^(?:static\s+|const\s+)*" + TYPE_WORDS + r"\s+(?![A-Za-z_]\w*\s*\()(.*);")
+    code_only = "".join(t if is_code else ('""' if t[:1] in "\"'" else " ") for is_code, t in split_code(out))
+    for line in code_only.split("\n"):
+        m = gdecl.match(line)
+        if m:
+            decl = re.sub(r"\{[^{}]*\}", "{}", m.group(1))
+            decl = re.sub(r"\[[^\]]*\]", "", decl)
+            gvars += re.findall(r"(?:^|,)\s*([A-Za-z_]\w*)\s*(?==|,|$)", decl.strip())
+    dup_v = sorted({v for v in gvars if gvars.count(v) > 1})
+    if dup_d or dup_f or dup_v:
+        print("DUPLICATES  macros:", dup_d, " functions:", dup_f, " globals:", dup_v)
+        sys.exit(1)
+    # every engine identifier the hub uses must exist after renaming
+    known = set(re.findall(r"^\s*#define\s+(\w+)", header, re.M))
+    for p, n in all_names.items():
+        known.update(p + "_" + x for x in n)
+    hub_code = "".join(t for is_code, t in split_code(hub) if is_code)
+    missing = sorted({t for t in re.findall(r"(?<![\w.])((?:SMC|OF|WH|BK)_\w+)", hub_code)} - known)
+    if missing:
+        print("HUB references unknown engine identifiers:", missing)
         sys.exit(1)
     open(os.path.join(ROOT, OUT), "w", encoding="utf-8").write(out)
     print("written", OUT, len(out.split("\n")), "lines;",

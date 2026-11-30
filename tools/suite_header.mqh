@@ -14,7 +14,7 @@
 //+------------------------------------------------------------------+
 #property copyright   "vzclad"
 #property version     "1.00"
-#property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment + overall confluence signal"
+#property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
 #property indicator_buffers 20
 #property indicator_plots   20
