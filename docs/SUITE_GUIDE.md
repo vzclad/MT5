@@ -77,3 +77,50 @@ The AI panel also shows each method's **hit-rate**: when that method said BUY or
    - `Experts/SmartMoney_Data_Feeder.mq5`: COT and Myfxbook.
    - See `docs/API_SETUP_GUIDE.md`.
 3. Use an **M5–H1 chart** for everything time-based (sessions, AMD, Silver Bullet, IB, fixes). H4/D1 still works for structure, patterns and banks levels.
+
+
+## Update: the PROVEN SYSTEM (branch `claude/proven-system`)
+
+### New methods
+Three methods were added. They are built from the worldwide research in `docs/research_world/` (summary: `FINAL_proven_methods.md`).
+
+| Method | Engine file | What it does |
+|---|---|---|
+| **NEWS** | `News_Calendar.mq5` | MT5 economic calendar. **Blackout** from 30 min before to 15 min after high-impact events (90 min after FOMC / rate decisions). After a release, the surprise (actual − forecast, z ≥ 1) votes. The vote halves every hour and ends after 4 h. |
+| **RISK** | `Risk_Manager.mq5` | Lot size from the stop. Cost in R and the break-even win rate. Wilson lower bound of the win rate, ¼ Kelly ceiling. Prop-style daily equity guard: OK / CAUTION / STOP. A tool only, it never votes. |
+| **PROVEN** | `Proven_Edges.mq5` | Time-series momentum (21/63/126/252 days), SMA200 and the 50/200 regime, Donchian/Turtle 55/20, carry (swap), volatility regime. Peer-reviewed methods only. |
+| **AI-2** | `tools/suite_ai2.mqh` | k-NN with Lorentzian distance, triple-barrier labels, purged walk-forward test, ensemble with the logistic regression. |
+
+### Overall signal: evidence-weighted
+
+`score = Σ (weight × vote) / Σ weight`. The result is between −1 and +1.
+
+| Method | Weight | Evidence |
+|---|---|---|
+| PROVEN | 2.0 | A (peer-reviewed) |
+| BANKS | 1.0 | A/B (CTA trend, fixes, IB) |
+| NEWS | 0.75 | B (surprise) + veto |
+| SMC, ICT, ORDER FLOW, SENTIMENT | 0.5 | C |
+| WHALE | 0.25 | C/D |
+| AMD, PATTERNS, PENDING | 0 | D: display / timing only |
+| RISK | 0 | tool: veto only |
+
+| Score | Signal |
+|---|---|
+| ≥ 0.50 | STRONG BUY |
+| ≥ 0.25 | BUY |
+| ≤ −0.25 | SELL |
+| ≤ −0.50 | STRONG SELL |
+| anything else | WAIT |
+
+**Vetoes:** a news blackout or RISK = STOP forces **WAIT** and shows the reason.
+
+| Grade | Condition |
+|---|---|
+| A+ | Strong + PROVEN agrees + the AI agrees and beats its baseline on unseen data |
+| A | Strong |
+| B | Normal |
+| C | No trade |
+
+Hover any method button to see its evidence grade and weight.
+Input `Evidence-weighted overall score = false` switches back to the simple vote count.
