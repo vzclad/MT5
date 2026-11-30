@@ -19,6 +19,7 @@ MODULES = [
     ("SMC", "Indicators/SMC_ICT_Structure_Pro.mq5", 0),
     ("OF",  "Indicators/OrderFlow_Liquidity_Map.mq5", 3),
     ("WH",  "Indicators/SmartMoney_Whale_Detector.mq5", 7),
+    ("BK",  "Indicators/Institutional_Levels.mq5", 19),
 ]
 HUB = "tools/suite_hub.mqh"
 OUT = "Indicators/SmartMoney_Suite.mq5"

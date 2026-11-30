@@ -8,7 +8,7 @@
 //|               the number of confirming methods, + VIEW SOLO/ALL  |
 //|   2nd row   : method buttons, each showing its own vote:         |
 //|               SMC | ICT | AMD | PATTERNS | ORDER FLOW | PENDING  |
-//|               | WHALE | SENTIMENT                                |
+//|               | WHALE | SENTIMENT | BANKS | AI LEARN             |
 //|   Click a method -> its function buttons + its dashboard appear  |
 //|   on the right. SOLO view draws only the selected method.        |
 //+------------------------------------------------------------------+
@@ -16,8 +16,8 @@
 #property version     "1.00"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment + overall confluence signal"
 #property indicator_chart_window
-#property indicator_buffers 19
-#property indicator_plots   19
+#property indicator_buffers 20
+#property indicator_plots   20
 
 // SMC engine (0-2)
 #property indicator_label1  "ICT Model Buy"
@@ -85,6 +85,9 @@
 // Hub (18)
 #property indicator_label19 "OVERALL signal (+2 strong buy .. -2 strong sell)"
 #property indicator_type19  DRAW_NONE
+// Banks engine (19)
+#property indicator_label20 "BANKS vote"
+#property indicator_type20  DRAW_NONE
 
 #include <Canvas\Canvas.mqh>
 
@@ -93,6 +96,7 @@
 #define OF_BUF0  3
 #define WH_BUF0  7
 #define HUB_BUF  18
+#define BK_BUF0  19
 
 input group "=== SUITE (overall signal) ==="
 input bool   InpHubSolo     = true;   // SOLO view: draw only the selected method
@@ -5540,16 +5544,935 @@ int WH_OnCalculate(const int rates_total,
 
 
 //==================================================================
+// ENGINE BK  (generated from Indicators/Institutional_Levels.mq5)
+//==================================================================
+
+//+------------------------------------------------------------------+
+//|                                          Institutional_Levels.mq5 |
+//|   "BANKS" - the reference prices and flows institutions use      |
+//|                                                                  |
+//|   INITIAL BALANCE : first hour of the New York session (default) |
+//|                     with 1.5x / 2x extensions + break statistics |
+//|   ADR             : average daily range, % used today, ADR high/low|
+//|   OPENS           : daily, weekly and monthly open               |
+//|   PIVOTS          : classic floor pivots P, R1-R3, S1-S3         |
+//|   FIX TIMES       : WM/Reuters 4pm London FX fix, LBMA gold      |
+//|                     10:30 / 15:00 London, month-end              |
+//|                     + measured "fix reversal" statistic          |
+//|   ROUND #         : big figures / round numbers (stop clusters)  |
+//|   CTA TREND       : time-series momentum, 50/200 regime, Donchian|
+//|   INTERMARKET     : dollar index (or any symbol) trend/correlation|
+//|   SEASONALITY     : this symbol's average return by hour / day   |
+//|   Panel + one BANKS vote (+1 / -1 / 0).                          |
+//+------------------------------------------------------------------+
+
+//==================================================================
+// INPUTS
+//==================================================================
+enum BK_ENUM_BKTZ
+{
+   BK_BK_NY7    = 0,   // Broker time = New York + 7 (most GMT+2/+3 brokers)
+   BK_BK_MANUAL = 1,   // Manual: server hour minus New York hour
+   BK_BK_AUTO   = 2    // Auto: broker GMT offset + US daylight saving
+};
+
+input group "[BK] === Time ==="
+input BK_ENUM_BKTZ BK_InpTZMode       = BK_BK_NY7; // Broker time zone mode
+input int    BK_InpServerMinusNY   = 7;      // Manual mode: server hour - NY hour
+input int    BK_InpDays            = 3;      // Days of levels / fix lines to draw
+
+input group "[BK] === Initial Balance ==="
+input int    BK_InpIBStartNY       = 8;      // IB start hour (New York time, 8 = 08:00)
+input int    BK_InpIBMinutes       = 60;     // IB length (minutes)
+input int    BK_InpStatDays        = 60;     // Days used for statistics (IB, fix, ADR)
+
+input group "[BK] === ADR / Trend ==="
+input int    BK_InpADRDays         = 14;     // ADR period (days)
+input int    BK_InpDonchian        = 55;     // Donchian channel (days)
+input int    BK_InpTSMOMDays       = 252;    // Time-series momentum lookback (days)
+
+input group "[BK] === Intermarket ==="
+input string BK_InpIMSymbol        = "";     // Intermarket symbol (empty = auto: DXY / USDX / DX ...)
+input bool   BK_InpIMInverse       = true;   // Inverse relation (dollar index vs gold / EURUSD)
+input int    BK_InpIMBars          = 50;     // Bars for trend / correlation
+
+input group "[BK] === Seasonality ==="
+input int    BK_InpSeasDays        = 120;    // Days of H1 history for hour / weekday statistics
+
+input group "[BK] === Panel ==="
+input int    BK_InpBtnX            = 10;     // Buttons X (left layout)
+input int    BK_InpBtnY            = 20;     // Buttons Y (left layout)
+input int    BK_InpFontSize        = 8;      // Panel font size
+input bool   BK_InpPanelRight      = true;   // Panel on the right side of the chart
+input int    BK_InpPanelY          = 20;     // Panel Y (right side)
+input int    BK_InpPanelW          = 300;    // Panel + buttons width (right side)
+input int    BK_InpBtnCols         = 3;      // Button columns above the panel
+
+input group "[BK] === Colors ==="
+input color  BK_InpBullColor       = C'38,166,154';
+input color  BK_InpBearColor       = C'239,83,80';
+input color  BK_InpIBColor         = clrDodgerBlue;
+input color  BK_InpLevelColor      = clrSilver;
+input color  BK_InpFixColor        = clrMediumOrchid;
+input color  BK_InpRoundColor      = clrDarkGoldenrod;
+
+//==================================================================
+// CONSTANTS / GLOBALS
+//==================================================================
+#define BK_PFX     "BANKS_"
+#define BK_NB      10
+#define BK_T_IB    0
+#define BK_T_ADR   1
+#define BK_T_OPEN  2
+#define BK_T_PIV   3
+#define BK_T_FIX   4
+#define BK_T_RND   5
+#define BK_T_CTA   6
+#define BK_T_IM    7
+#define BK_T_SEAS  8
+#define BK_T_PANEL 9
+
+string BK_g_btnTxt[BK_NB] = {"INITIAL BALANCE","ADR","OPENS D/W/M","PIVOTS","FIX TIMES","ROUND #","CTA TREND","INTERMARKET","SEASONALITY","PANEL"};
+string BK_g_btnTip[BK_NB] = {
+ "Initial Balance: the first hour of the New York session. Breaks of the IB high/low and the 1.5x / 2x extensions are classic institutional targets.",
+ "Average Daily Range: how far price normally travels per day. When most of the ADR is used, new extremes become less likely.",
+ "Daily, weekly and monthly open: institutional reference prices. Above all three = buyers in control, below = sellers.",
+ "Classic floor pivots (P, R1-R3, S1-S3) from the previous day: levels used by bank and floor traders for decades.",
+ "Fix times: WM/Reuters 4pm London FX fix and LBMA gold price auctions (10:30 / 15:00 London). Large bank flows trade into them.",
+ "Round numbers / big figures: take-profits cluster AT them, stop-losses just BEYOND them (Osler, NY Fed).",
+ "CTA trend following: time-series momentum (12-month return sign), 50/200-day regime and Donchian channel position.",
+ "Intermarket: the dollar index (or the symbol you set) - its trend and correlation with this chart.",
+ "Seasonality: this symbol's own average return by hour of day and weekday, with a significance test.",
+ "Show / hide the BANKS panel."};
+bool   BK_g_on[BK_NB];
+
+
+bool BK_On(int t)       { return BK_g_on[t] && (t == BK_T_PANEL || Hub_Visible(8)); }
+bool BK_BtnShown(int i) { int a = Hub_Active(); return a < 0 || a == 8; }
+
+struct BK_SIB { datetime t0; datetime t1; datetime dayEnd; double hi; double lo; int brk; };   // brk: 1 up, -1 down, 2 both
+
+double   BkBuf[];
+double   BK_g_o[], BK_g_h[], BK_g_l[], BK_g_c[];
+datetime BK_g_t[];
+int      BK_g_total = 0;
+datetime BK_g_lastBar = 0;
+long     BK_g_srvOff = 0;
+int      BK_g_obj = 0, BK_g_prevRows = 0;
+
+// readings
+double BK_g_adr = 0, BK_g_adrUsed = 0, BK_g_adrHi = 0, BK_g_adrLo = 0, BK_g_adrExceed = 0;
+double BK_g_dOpen = 0, BK_g_wOpen = 0, BK_g_mOpen = 0;
+double BK_g_P = 0, BK_g_R1 = 0, BK_g_R2 = 0, BK_g_R3 = 0, BK_g_S1 = 0, BK_g_S2 = 0, BK_g_S3 = 0;
+BK_SIB    BK_g_ib[];
+int    BK_g_ibUp = 0, BK_g_ibDn = 0, BK_g_ibBoth = 0, BK_g_ibNone = 0;
+double BK_g_fixRev = 0; int BK_g_fixN = 0;
+int    BK_g_tsmom = 0, BK_g_regime = 0, BK_g_donch = 0, BK_g_cta = 0;
+string BK_g_imSym = ""; bool BK_g_imOk = false; double BK_g_imCorr = 0; int BK_g_imTrend = 0;
+double BK_g_hrMean[24], BK_g_hrT[24]; int BK_g_hrN[24];
+double BK_g_dwMean[7]; int BK_g_dwN[7];
+int    BK_g_seasVote = 0;
+int    BK_g_vote = 0;
+string BK_g_voteWhy = "";
+
+string BK_g_dk[]; string BK_g_dv[]; color BK_g_dc[]; int BK_g_dt[]; int BK_g_dn = 0;
+string BK_SYM_UP, BK_SYM_DN, BK_SYM_DOT;
+
+//==================================================================
+// HELPERS
+//==================================================================
+int    BK_IMax(int a, int b) { return a > b ? a : b; }
+int    BK_IMin(int a, int b) { return a < b ? a : b; }
+string BK_Px(double p)       { return DoubleToString(p, _Digits); }
+datetime BK_FT(int bars)     { return BK_g_t[BK_g_total - 1] + (datetime)(PeriodSeconds() * bars); }
+string BK_NewName()          { BK_g_obj++; return BK_PFX + "o" + IntegerToString(BK_g_obj); }
+string BK_DirStr(int d)      { return d > 0 ? "BULLISH " + BK_SYM_UP : (d < 0 ? "BEARISH " + BK_SYM_DN : "NEUTRAL"); }
+color  BK_DirClr(int d)      { return d > 0 ? BK_InpBullColor : (d < 0 ? BK_InpBearColor : clrSilver); }
+
+void BK_HL(datetime t1, datetime t2, double p, color c, ENUM_LINE_STYLE st, int w)
+{
+   string n = BK_NewName();
+   if(!ObjectCreate(0, n, OBJ_TREND, 0, t1, p, t2, p)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void BK_VL(datetime t, color c, ENUM_LINE_STYLE st)
+{
+   string n = BK_NewName();
+   if(!ObjectCreate(0, n, OBJ_VLINE, 0, t, 0)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, 1);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void BK_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   string n = BK_NewName();
+   if(!ObjectCreate(0, n, OBJ_TEXT, 0, t, p)) return;
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void BK_Box(datetime t1, double p1, datetime t2, double p2, color c)
+{
+   string n = BK_NewName();
+   if(!ObjectCreate(0, n, OBJ_RECTANGLE, 0, t1, p1, t2, p2)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FILL, false);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, STYLE_DOT);
+   ObjectSetInteger(0, n, OBJPROP_BACK, true);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+//==================================================================
+// TIME ZONES (server <-> New York <-> UTC <-> London)
+//==================================================================
+bool BK_USDST(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 11) return false;
+   if(d.mon > 3 && d.mon < 11) return true;
+   MqlDateTime f;
+   f.year = d.year; f.mon = d.mon; f.day = 1; f.hour = 0; f.min = 0; f.sec = 0;
+   MqlDateTime fs;
+   TimeToStruct(StructToTime(f), fs);
+   int firstSun = 1 + (7 - fs.day_of_week) % 7;
+   if(d.mon == 3) return d.day >= firstSun + 7;
+   return d.day < firstSun;
+}
+
+// UK summer time: last Sunday of March to last Sunday of October
+bool BK_UKDST(datetime utc)
+{
+   MqlDateTime d;
+   TimeToStruct(utc, d);
+   if(d.mon < 3 || d.mon > 10) return false;
+   if(d.mon > 3 && d.mon < 10) return true;
+   MqlDateTime f;
+   f.year = d.year; f.mon = d.mon; f.day = 31; f.hour = 0; f.min = 0; f.sec = 0;
+   MqlDateTime fs;
+   TimeToStruct(StructToTime(f), fs);
+   int lastSun = 31 - fs.day_of_week;
+   if(d.mon == 3) return d.day >= lastSun;
+   return d.day < lastSun;
+}
+
+datetime BK_ToNY(datetime srv)
+{
+   if(BK_InpTZMode == BK_BK_NY7)    return srv - 7 * 3600;
+   if(BK_InpTZMode == BK_BK_MANUAL) return srv - (datetime)(BK_InpServerMinusNY * 3600);
+   datetime utc = srv - (datetime)BK_g_srvOff;
+   return utc - (BK_USDST(utc) ? 4 : 5) * 3600;
+}
+
+datetime BK_NYToUTC(datetime ny) { datetime u = ny + 5 * 3600; return BK_USDST(u) ? ny + 4 * 3600 : u; }
+
+datetime BK_UTCToServer(datetime utc)
+{
+   if(BK_InpTZMode == BK_BK_AUTO) return utc + (datetime)BK_g_srvOff;
+   datetime ny = utc - (BK_USDST(utc) ? 4 : 5) * 3600;
+   return ny + (BK_InpTZMode == BK_BK_NY7 ? 7 : BK_InpServerMinusNY) * 3600;
+}
+
+// server time of HH:MM London on the London calendar date of 'londonDay' (00:00 London, as UTC-based date)
+datetime BK_LondonToServer(datetime dayUTC, int hh, int mm)
+{
+   datetime utc = dayUTC + hh * 3600 + mm * 60;
+   if(BK_UKDST(utc)) utc -= 3600;
+   return BK_UTCToServer(utc);
+}
+
+//==================================================================
+// COMPUTE
+//==================================================================
+double BK_EMA(const double &a[], int from, int to, int len)
+{
+   double k = 2.0 / (len + 1), e = a[from];
+   for(int i = from + 1; i <= to; i++) e = a[i] * k + e * (1 - k);
+   return e;
+}
+
+void BK_ComputeDaily()
+{
+   MqlRates d[];
+   int n = CopyRates(_Symbol, PERIOD_D1, 0, MathMax(BK_InpTSMOMDays, 260) + 5, d);
+   BK_g_adr = 0;
+   if(n < BK_InpADRDays + 2) return;
+   double s = 0;
+   for(int i = n - 1 - BK_InpADRDays; i < n - 1; i++) s += d[i].high - d[i].low;
+   BK_g_adr = s / BK_InpADRDays;
+   double th = d[n - 1].high, tl = d[n - 1].low;
+   BK_g_adrUsed = (BK_g_adr > 0) ? 100.0 * (th - tl) / BK_g_adr : 0;
+   BK_g_adrHi = tl + BK_g_adr;
+   BK_g_adrLo = th - BK_g_adr;
+   int ex = 0, cnt = 0;
+   for(int i = MathMax(BK_InpADRDays, n - 1 - BK_InpStatDays); i < n - 1; i++)
+   {
+      double a = 0;
+      for(int k = i - BK_InpADRDays; k < i; k++) a += d[k].high - d[k].low;
+      a /= BK_InpADRDays;
+      cnt++;
+      if(d[i].high - d[i].low > a) ex++;
+   }
+   BK_g_adrExceed = (cnt > 0) ? 100.0 * ex / cnt : 0;
+   // pivots from yesterday
+   double H = d[n - 2].high, L = d[n - 2].low, C = d[n - 2].close;
+   BK_g_P = (H + L + C) / 3.0;
+   BK_g_R1 = 2 * BK_g_P - L; BK_g_S1 = 2 * BK_g_P - H;
+   BK_g_R2 = BK_g_P + (H - L); BK_g_S2 = BK_g_P - (H - L);
+   BK_g_R3 = H + 2 * (BK_g_P - L); BK_g_S3 = L - 2 * (H - BK_g_P);
+   // opens
+   BK_g_dOpen = d[n - 1].open;
+   BK_g_wOpen = iOpen(_Symbol, PERIOD_W1, 0);
+   BK_g_mOpen = iOpen(_Symbol, PERIOD_MN1, 0);
+   // CTA trend
+   double cl[];
+   ArrayResize(cl, n);
+   for(int i = 0; i < n; i++) cl[i] = d[i].close;
+   int lb = MathMin(BK_InpTSMOMDays, n - 2);
+   BK_g_tsmom = (cl[n - 1] > cl[n - 1 - lb]) ? 1 : -1;
+   if(n >= 210) BK_g_regime = (BK_EMA(cl, 0, n - 1, 50) > BK_EMA(cl, 0, n - 1, 200)) ? 1 : -1; else BK_g_regime = 0;
+   double hh = -DBL_MAX, ll = DBL_MAX;
+   for(int i = MathMax(0, n - 1 - BK_InpDonchian); i < n - 1; i++) { hh = MathMax(hh, d[i].high); ll = MathMin(ll, d[i].low); }
+   BK_g_donch = (cl[n - 1] > (hh + ll) / 2.0) ? 1 : -1;
+   int sum = BK_g_tsmom + BK_g_regime + BK_g_donch;
+   BK_g_cta = (sum >= 2) ? 1 : (sum <= -2 ? -1 : 0);
+}
+
+void BK_ComputeIB()
+{
+   ArrayResize(BK_g_ib, 0);
+   BK_g_ibUp = BK_g_ibDn = BK_g_ibBoth = BK_g_ibNone = 0;
+   MqlRates r[];
+   int n = CopyRates(_Symbol, PERIOD_M5, 0, BK_InpStatDays * 288 + 300, r);
+   if(n < 300) return;
+   int cur = -1;
+   long curDay = -1;
+   for(int i = 0; i < n; i++)
+   {
+      datetime ny = BK_ToNY(r[i].time);
+      long day = (long)(ny / 86400);
+      MqlDateTime d;
+      TimeToStruct(ny, d);
+      int mins = d.hour * 60 + d.min, s0 = BK_InpIBStartNY * 60;
+      if(d.day_of_week == 0 || d.day_of_week == 6) continue;
+      if(day != curDay)
+      {
+         curDay = day;
+         cur = -1;
+      }
+      if(mins >= s0 && mins < s0 + BK_InpIBMinutes)
+      {
+         if(cur < 0)
+         {
+            cur = ArraySize(BK_g_ib);
+            ArrayResize(BK_g_ib, cur + 1, 64);
+            BK_g_ib[cur].t0 = r[i].time; BK_g_ib[cur].hi = r[i].high; BK_g_ib[cur].lo = r[i].low; BK_g_ib[cur].brk = 0;
+         }
+         BK_g_ib[cur].t1 = r[i].time + 300;
+         BK_g_ib[cur].hi = MathMax(BK_g_ib[cur].hi, r[i].high);
+         BK_g_ib[cur].lo = MathMin(BK_g_ib[cur].lo, r[i].low);
+         BK_g_ib[cur].dayEnd = r[i].time + 300;
+      }
+      else if(cur >= 0 && mins >= s0 + BK_InpIBMinutes && mins < 17 * 60)
+      {
+         BK_g_ib[cur].dayEnd = r[i].time + 300;
+         bool up = r[i].high > BK_g_ib[cur].hi, dn = r[i].low < BK_g_ib[cur].lo;
+         int b = BK_g_ib[cur].brk;
+         if(up && b != 1 && b != 2) b = (b == -1) ? 2 : 1;
+         if(dn && b != -1 && b != 2) b = (b == 1) ? 2 : -1;
+         BK_g_ib[cur].brk = b;
+      }
+   }
+   int m = ArraySize(BK_g_ib);
+   for(int i = 0; i < m - 1; i++)       // completed days only
+   {
+      if(BK_g_ib[i].brk == 1) BK_g_ibUp++;
+      else if(BK_g_ib[i].brk == -1) BK_g_ibDn++;
+      else if(BK_g_ib[i].brk == 2) BK_g_ibBoth++;
+      else BK_g_ibNone++;
+   }
+}
+
+// how often the move into the 4pm London fix reverses in the 30 minutes after it
+void BK_ComputeFixStats()
+{
+   BK_g_fixRev = 0; BK_g_fixN = 0;
+   MqlRates r[];
+   int n = CopyRates(_Symbol, PERIOD_M5, 0, BK_InpStatDays * 288 + 300, r);
+   if(n < 300) return;
+   int rev = 0, cnt = 0;
+   datetime firstUTC = (datetime)(((long)r[0].time / 86400 + 1) * 86400);
+   for(datetime day = firstUTC; day < r[n - 1].time; day += 86400)
+   {
+      MqlDateTime d;
+      TimeToStruct(day, d);
+      if(d.day_of_week == 0 || d.day_of_week == 6) continue;
+      datetime tf = BK_LondonToServer(day, 16, 0);
+      int i0 = BK_iBarShiftArr(r, n, tf - 1800), i1 = BK_iBarShiftArr(r, n, tf), i2 = BK_iBarShiftArr(r, n, tf + 1800);
+      if(i0 < 0 || i1 < 0 || i2 < 0 || i1 <= i0 || i2 <= i1) continue;
+      double pre = r[i1].close - r[i0].close, post = r[i2].close - r[i1].close;
+      if(MathAbs(pre) < _Point * 10) continue;
+      cnt++;
+      if(pre * post < 0 && MathAbs(post) > 0.3 * MathAbs(pre)) rev++;
+   }
+   BK_g_fixN = cnt;
+   BK_g_fixRev = (cnt > 0) ? 100.0 * rev / cnt : 0;
+}
+
+int BK_iBarShiftArr(const MqlRates &r[], int n, datetime t)
+{
+   int lo = 0, hi = n - 1;
+   if(t < r[0].time || t > r[n - 1].time + 300) return -1;
+   while(lo < hi)
+   {
+      int mid = (lo + hi + 1) / 2;
+      if(r[mid].time <= t) lo = mid; else hi = mid - 1;
+   }
+   if(t - r[lo].time > 600) return -1;    // missing data
+   return lo;
+}
+
+void BK_ComputeIntermarket()
+{
+   BK_g_imOk = false;
+   BK_g_imSym = BK_InpIMSymbol;
+   if(BK_g_imSym == "")
+   {
+      string cands[8] = {"DXY","USDX","DX","DXY.cash","USDIDX","DOLLARINDEX","USDINDEX","DX-Y.NYB"};
+      for(int i = 0; i < 8; i++)
+      {
+         bool custom = false;
+         if(SymbolExist(cands[i], custom)) { BK_g_imSym = cands[i]; break; }
+      }
+   }
+   if(BK_g_imSym == "" || BK_g_imSym == _Symbol) return;
+   SymbolSelect(BK_g_imSym, true);
+   double a[], b[];
+   int na = CopyClose(BK_g_imSym, (ENUM_TIMEFRAMES)_Period, 0, BK_InpIMBars + 1, a);
+   int nb = CopyClose(_Symbol, (ENUM_TIMEFRAMES)_Period, 0, BK_InpIMBars + 1, b);
+   if(na < BK_InpIMBars || nb < BK_InpIMBars) return;
+   int n = MathMin(na, nb);
+   double ma = 0, mb = 0;
+   double ra[], rb[];
+   ArrayResize(ra, n - 1); ArrayResize(rb, n - 1);
+   for(int i = 1; i < n; i++) { ra[i - 1] = a[na - n + i] - a[na - n + i - 1]; rb[i - 1] = b[nb - n + i] - b[nb - n + i - 1]; ma += ra[i - 1]; mb += rb[i - 1]; }
+   ma /= (n - 1); mb /= (n - 1);
+   double sab = 0, saa = 0, sbb = 0;
+   for(int i = 0; i < n - 1; i++) { sab += (ra[i] - ma) * (rb[i] - mb); saa += (ra[i] - ma) * (ra[i] - ma); sbb += (rb[i] - mb) * (rb[i] - mb); }
+   BK_g_imCorr = (saa > 0 && sbb > 0) ? sab / MathSqrt(saa * sbb) : 0;
+   double e = BK_EMA(a, 0, na - 1, 20);
+   BK_g_imTrend = (a[na - 1] > e) ? 1 : -1;
+   BK_g_imOk = true;
+}
+
+void BK_ComputeSeasonality()
+{
+   ArrayInitialize(BK_g_hrMean, 0); ArrayInitialize(BK_g_hrT, 0); ArrayInitialize(BK_g_hrN, 0);
+   ArrayInitialize(BK_g_dwMean, 0); ArrayInitialize(BK_g_dwN, 0);
+   BK_g_seasVote = 0;
+   MqlRates r[];
+   int n = CopyRates(_Symbol, PERIOD_H1, 0, BK_InpSeasDays * 24, r);
+   if(n < 200) return;
+   double s2[24];
+   ArrayInitialize(s2, 0);
+   for(int i = 0; i < n - 1; i++)        // closed bars only
+   {
+      MqlDateTime d;
+      TimeToStruct(r[i].time, d);
+      double ret = (r[i].close - r[i].open) / r[i].open * 10000.0;     // basis points
+      BK_g_hrMean[d.hour] += ret; s2[d.hour] += ret * ret; BK_g_hrN[d.hour]++;
+      BK_g_dwMean[d.day_of_week] += ret; BK_g_dwN[d.day_of_week]++;
+   }
+   for(int h = 0; h < 24; h++)
+   {
+      if(BK_g_hrN[h] < 10) continue;
+      double m = BK_g_hrMean[h] / BK_g_hrN[h];
+      double var = s2[h] / BK_g_hrN[h] - m * m;
+      BK_g_hrMean[h] = m;
+      BK_g_hrT[h] = (var > 0) ? m / MathSqrt(var / BK_g_hrN[h]) : 0;
+   }
+   for(int k = 0; k < 7; k++) if(BK_g_dwN[k] > 0) BK_g_dwMean[k] /= BK_g_dwN[k];
+   MqlDateTime now;
+   TimeToStruct(TimeCurrent(), now);
+   if(MathAbs(BK_g_hrT[now.hour]) >= 2.0) BK_g_seasVote = (BK_g_hrMean[now.hour] > 0) ? 1 : -1;
+}
+
+void BK_ComputeVote()
+{
+   double px = BK_g_c[BK_g_total - 1];
+   int v = 0;
+   BK_g_voteWhy = "";
+   int op = 0;
+   if(BK_g_dOpen > 0 && BK_g_wOpen > 0 && BK_g_mOpen > 0)
+   {
+      if(px > BK_g_dOpen && px > BK_g_wOpen && px > BK_g_mOpen) op = 1;
+      if(px < BK_g_dOpen && px < BK_g_wOpen && px < BK_g_mOpen) op = -1;
+   }
+   v += op;
+   if(op != 0) BK_g_voteWhy += (op > 0 ? "above " : "below ") + "D/W/M open; ";
+   v += BK_g_cta;
+   if(BK_g_cta != 0) BK_g_voteWhy += "CTA " + (BK_g_cta > 0 ? "up" : "down") + "; ";
+   if(BK_g_imOk)
+   {
+      int im = BK_InpIMInverse ? -BK_g_imTrend : BK_g_imTrend;
+      v += im;
+      BK_g_voteWhy += BK_g_imSym + (BK_g_imTrend > 0 ? " rising; " : " falling; ");
+   }
+   int n = ArraySize(BK_g_ib);
+   if(n > 0 && BK_g_t[BK_g_total - 1] >= BK_g_ib[n - 1].t1)
+   {
+      if(px > BK_g_ib[n - 1].hi) { v++; BK_g_voteWhy += "above IB high; "; }
+      if(px < BK_g_ib[n - 1].lo) { v--; BK_g_voteWhy += "below IB low; "; }
+   }
+   if(BK_g_adr > 0 && BK_g_adrUsed >= 100)      // range exhausted: fade the extreme
+   {
+      if(px >= BK_g_adrHi - 0.1 * BK_g_adr) { v--; BK_g_voteWhy += "ADR exhausted at high; "; }
+      if(px <= BK_g_adrLo + 0.1 * BK_g_adr) { v++; BK_g_voteWhy += "ADR exhausted at low; "; }
+   }
+   v += BK_g_seasVote;
+   if(BK_g_seasVote != 0) BK_g_voteWhy += "hour seasonality " + (BK_g_seasVote > 0 ? "up" : "down") + "; ";
+   BK_g_vote = (v >= 2) ? 1 : (v <= -2 ? -1 : 0);
+   if(BK_g_voteWhy == "") BK_g_voteWhy = "no institutional edge";
+}
+
+void BK_Compute()
+{
+   BK_g_srvOff = (long)MathRound((double)(TimeTradeServer() - TimeGMT()) / 3600.0) * 3600;
+   BK_ComputeDaily();
+   BK_ComputeIB();
+   BK_ComputeFixStats();
+   BK_ComputeIntermarket();
+   BK_ComputeSeasonality();
+   BK_ComputeVote();
+   ArrayInitialize(BkBuf, EMPTY_VALUE);
+   BkBuf[BK_g_total - 1] = BK_g_vote;
+}
+
+//==================================================================
+// DRAWING
+//==================================================================
+void BK_DrawAll()
+{
+   ObjectsDeleteAll(0, BK_PFX + "o");
+   BK_g_obj = 0;
+   if(BK_g_total < 50) return;
+   datetime from = BK_g_t[BK_g_total - 1] - (datetime)(BK_InpDays * 86400);
+   datetime t1 = BK_g_t[BK_IMax(0, BK_g_total - 60)], t2 = BK_FT(8);
+   double px = BK_g_c[BK_g_total - 1];
+
+   if(BK_On(BK_T_IB) && PeriodSeconds() <= 3600)
+   {
+      int n = ArraySize(BK_g_ib);
+      for(int i = BK_IMax(0, n - BK_InpDays); i < n; i++)
+      {
+         if(BK_g_ib[i].t0 < from) continue;
+         double r = BK_g_ib[i].hi - BK_g_ib[i].lo;
+         datetime e = (i == n - 1) ? t2 : BK_g_ib[i].dayEnd;
+         BK_Box(BK_g_ib[i].t0, BK_g_ib[i].hi, BK_g_ib[i].t1, BK_g_ib[i].lo, BK_InpIBColor);
+         BK_HL(BK_g_ib[i].t0, e, BK_g_ib[i].hi, BK_InpIBColor, STYLE_SOLID, 1);
+         BK_HL(BK_g_ib[i].t0, e, BK_g_ib[i].lo, BK_InpIBColor, STYLE_SOLID, 1);
+         BK_Txt(BK_g_ib[i].t0, BK_g_ib[i].hi, "IB HIGH", BK_InpIBColor, 7, ANCHOR_LEFT_LOWER);
+         BK_Txt(BK_g_ib[i].t0, BK_g_ib[i].lo, "IB LOW", BK_InpIBColor, 7, ANCHOR_LEFT_UPPER);
+         if(i == n - 1)
+         {
+            double ext[4] = {0.5, 1.0, -0.5, -1.0};
+            string nm[4]  = {"IB +1.5x", "IB +2x", "IB -1.5x", "IB -2x"};
+            for(int k = 0; k < 4; k++)
+            {
+               double p = (ext[k] > 0) ? BK_g_ib[i].hi + ext[k] * r : BK_g_ib[i].lo + ext[k] * r;
+               BK_HL(BK_g_ib[i].t1, t2, p, BK_InpIBColor, STYLE_DOT, 1);
+               BK_Txt(t2, p, nm[k] + " " + BK_Px(p), BK_InpIBColor, 6, ANCHOR_RIGHT_LOWER);
+            }
+         }
+      }
+   }
+   if(BK_On(BK_T_ADR) && BK_g_adr > 0)
+   {
+      BK_HL(t1, t2, BK_g_adrHi, clrOrangeRed, STYLE_DASH, 1);
+      BK_HL(t1, t2, BK_g_adrLo, clrOrangeRed, STYLE_DASH, 1);
+      BK_Txt(t2, BK_g_adrHi, StringFormat("ADR HIGH %s (%.0f%% used)", BK_Px(BK_g_adrHi), BK_g_adrUsed), clrOrangeRed, 7, ANCHOR_RIGHT_LOWER);
+      BK_Txt(t2, BK_g_adrLo, StringFormat("ADR LOW %s", BK_Px(BK_g_adrLo)), clrOrangeRed, 7, ANCHOR_RIGHT_UPPER);
+   }
+   if(BK_On(BK_T_OPEN))
+   {
+      double v[3];
+      v[0] = BK_g_dOpen; v[1] = BK_g_wOpen; v[2] = BK_g_mOpen;
+      string nm[3] = {"DAILY OPEN", "WEEKLY OPEN", "MONTHLY OPEN"};
+      ENUM_LINE_STYLE st[3] = {STYLE_DASH, STYLE_DASHDOT, STYLE_SOLID};
+      for(int k = 0; k < 3; k++)
+      {
+         if(v[k] <= 0) continue;
+         BK_HL(t1, t2, v[k], BK_InpLevelColor, st[k], k == 2 ? 2 : 1);
+         BK_Txt(t1, v[k], nm[k] + " " + BK_Px(v[k]), BK_InpLevelColor, 7, ANCHOR_LEFT_LOWER);
+      }
+   }
+   if(BK_On(BK_T_PIV) && BK_g_P > 0)
+   {
+      double v[7];
+      v[0] = BK_g_S3; v[1] = BK_g_S2; v[2] = BK_g_S1; v[3] = BK_g_P; v[4] = BK_g_R1; v[5] = BK_g_R2; v[6] = BK_g_R3;
+      string nm[7] = {"S3","S2","S1","P","R1","R2","R3"};
+      for(int k = 0; k < 7; k++)
+      {
+         color c = (k < 3) ? BK_InpBullColor : (k > 3 ? BK_InpBearColor : clrGold);
+         BK_HL(t1, t2, v[k], c, STYLE_DOT, 1);
+         BK_Txt(t2, v[k], "PIVOT " + nm[k] + " " + BK_Px(v[k]), c, 6, ANCHOR_RIGHT_LOWER);
+      }
+   }
+   if(BK_On(BK_T_FIX) && PeriodSeconds() <= 3600)
+   {
+      datetime dayUTC = (datetime)(((long)(BK_g_t[BK_g_total - 1] - BK_g_srvOff) / 86400) * 86400);
+      for(int k = BK_InpDays; k >= 0; k--)
+      {
+         datetime d = dayUTC - k * 86400;
+         MqlDateTime md;
+         TimeToStruct(d, md);
+         if(md.day_of_week == 0 || md.day_of_week == 6) continue;
+         datetime f4 = BK_LondonToServer(d, 16, 0), am = BK_LondonToServer(d, 10, 30), pm = BK_LondonToServer(d, 15, 0);
+         // last weekday of the month = month-end fix (large rebalancing flows)
+         MqlDateTime nx;
+         datetime nd = d + 86400;
+         TimeToStruct(nd, nx);
+         while(nx.day_of_week == 0 || nx.day_of_week == 6) { nd += 86400; TimeToStruct(nd, nx); }
+         bool monthEnd = (nx.mon != md.mon);
+         BK_VL(f4, BK_InpFixColor, monthEnd ? STYLE_SOLID : STYLE_DASH);
+         BK_Txt(f4, px, monthEnd ? "MONTH-END 4PM FIX" : "LON 4PM FIX", BK_InpFixColor, 6, ANCHOR_LEFT_UPPER);
+         if(StringFind(_Symbol, "XAU") >= 0 || StringFind(_Symbol, "GOLD") >= 0)
+         {
+            BK_VL(am, clrGoldenrod, STYLE_DOT);
+            BK_VL(pm, clrGoldenrod, STYLE_DOT);
+         }
+      }
+   }
+   if(BK_On(BK_T_RND))
+   {
+      double major = (px > 500) ? 100.0 : 1000 * _Point, minor = major / 2.0;
+      double rng = MathMax(BK_g_adr, 50 * _Point) * 2.0;
+      double first = MathFloor((px - rng) / minor) * minor;
+      for(double lv = first; lv <= px + rng; lv += minor)
+      {
+         bool maj = MathAbs(MathMod(lv + major * 0.001, major)) < minor * 0.01;
+         BK_HL(t1, t2, lv, BK_InpRoundColor, maj ? STYLE_SOLID : STYLE_DOT, maj ? 2 : 1);
+         BK_Txt(t1, lv, (maj ? "BIG FIGURE " : "ROUND ") + BK_Px(lv), BK_InpRoundColor, 6, ANCHOR_LEFT_LOWER);
+      }
+   }
+   ObjectsDeleteAll(0, BK_PFX + "D_");
+   BK_g_prevRows = 0;
+   ObjectsDeleteAll(0, BK_PFX + "B_");
+   BK_DrawButtons();
+}
+
+//==================================================================
+// BUTTONS / PANEL
+//==================================================================
+string BK_GVName(int i) { return BK_PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+void BK_LoadStates() { for(int i = 0; i < BK_NB; i++) { string n = BK_GVName(i); BK_g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : (i != BK_T_PIV && i != BK_T_RND); } }
+void BK_SaveStates() { for(int i = 0; i < BK_NB; i++) GlobalVariableSet(BK_GVName(i), BK_g_on[i] ? 1.0 : 0.0); }
+int  BK_PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - BK_InpPanelW - 10; }
+
+void BK_DrawButtons()
+{
+   int h = 18, gap = 2;
+   int cols = BK_InpPanelRight ? BK_InpBtnCols : BK_NB;
+   int bw = BK_InpPanelRight ? (BK_InpPanelW - gap * (cols - 1)) / cols : 90;
+   int x0 = BK_InpPanelRight ? BK_PanelX() : BK_InpBtnX;
+   int y0 = BK_InpPanelRight ? BK_InpPanelY : BK_InpBtnY;
+   for(int i = 0; i < BK_NB; i++)
+   {
+      string n = BK_PFX + "B_" + IntegerToString(i);
+      if(!BK_BtnShown(i)) { ObjectDelete(0, n); continue; }
+      if(ObjectFind(0, n) < 0)
+      {
+         ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
+         ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
+      }
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + (i % cols) * (bw + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + (i / cols) * (h + gap));
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
+      ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+      ObjectSetString(0, n, OBJPROP_TEXT, BK_g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, BK_g_btnTip[i]);
+      ObjectSetInteger(0, n, OBJPROP_BGCOLOR, BK_g_on[i] ? C'25,70,120' : C'45,45,55');
+      ObjectSetInteger(0, n, OBJPROP_COLOR, BK_g_on[i] ? clrWhite : C'140,140,150');
+      ObjectSetInteger(0, n, OBJPROP_STATE, false);
+   }
+}
+
+void BK_AddRow(string k, string v, color c, int t)
+{
+   ArrayResize(BK_g_dk, BK_g_dn + 1); ArrayResize(BK_g_dv, BK_g_dn + 1); ArrayResize(BK_g_dc, BK_g_dn + 1); ArrayResize(BK_g_dt, BK_g_dn + 1);
+   BK_g_dk[BK_g_dn] = k; BK_g_dv[BK_g_dn] = v; BK_g_dc[BK_g_dn] = c; BK_g_dt[BK_g_dn] = t; BK_g_dn++;
+}
+
+void BK_WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < BK_g_dn; i++)
+   {
+      string key = BK_g_dk[i], val = BK_g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (BK_g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = BK_g_dc[i]; t[n] = BK_g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(BK_g_dk, n); ArrayResize(BK_g_dv, n); ArrayResize(BK_g_dc, n); ArrayResize(BK_g_dt, n);
+   for(int i = 0; i < n; i++) { BK_g_dk[i] = k[i]; BK_g_dv[i] = v[i]; BK_g_dc[i] = c[i]; BK_g_dt[i] = t[i]; }
+   BK_g_dn = n;
+}
+
+void BK_Lbl(string n, int x, int y, string txt, color c, int sz)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, n, OBJPROP_FONT, "Consolas");
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetString(0, n, OBJPROP_TEXT, txt == "" ? " " : txt);
+}
+
+string BK_Pct(int a, int tot) { return tot > 0 ? StringFormat("%.0f%%", 100.0 * a / tot) : "-"; }
+
+void BK_DrawPanel(double px)
+{
+   if(!BK_On(BK_T_PANEL) || BK_g_total < 50 || !BK_BtnShown(0))
+   {
+      ObjectsDeleteAll(0, BK_PFX + "D_");
+      BK_g_prevRows = 0;
+      return;
+   }
+   BK_g_dn = 0;
+   color txt = C'200,205,215', acc = clrGold;
+   BK_AddRow("BANKS - INSTITUTIONAL METHODS", "", acc, 1);
+   BK_AddRow("BANKS VOTE", BK_DirStr(BK_g_vote), BK_DirClr(BK_g_vote), 0);
+   BK_AddRow("Why", BK_g_voteWhy, txt, 0);
+
+   BK_AddRow("DAILY RANGE & OPENS", "", acc, 2);
+   if(BK_g_adr > 0)
+   {
+      BK_AddRow("ADR " + IntegerToString(BK_InpADRDays) + "d", BK_Px(BK_g_adr) + StringFormat("  used %.0f%%", BK_g_adrUsed), BK_g_adrUsed >= 100 ? clrOrangeRed : txt, 0);
+      BK_AddRow("ADR high / low", BK_Px(BK_g_adrHi) + " / " + BK_Px(BK_g_adrLo), txt, 0);
+      BK_AddRow("Days > ADR", StringFormat("%.0f%% of last %d", BK_g_adrExceed, BK_InpStatDays), txt, 0);
+   }
+   BK_AddRow("Daily open", BK_Px(BK_g_dOpen) + (px > BK_g_dOpen ? "  above" : "  below"), px > BK_g_dOpen ? BK_InpBullColor : BK_InpBearColor, 0);
+   BK_AddRow("Weekly open", BK_Px(BK_g_wOpen) + (px > BK_g_wOpen ? "  above" : "  below"), px > BK_g_wOpen ? BK_InpBullColor : BK_InpBearColor, 0);
+   BK_AddRow("Monthly open", BK_Px(BK_g_mOpen) + (px > BK_g_mOpen ? "  above" : "  below"), px > BK_g_mOpen ? BK_InpBullColor : BK_InpBearColor, 0);
+   BK_AddRow("Pivot P / R1 / S1", BK_Px(BK_g_P) + " / " + BK_Px(BK_g_R1) + " / " + BK_Px(BK_g_S1), txt, 0);
+
+   BK_AddRow("INITIAL BALANCE", "", acc, 2);
+   int n = ArraySize(BK_g_ib);
+   if(n > 0)
+   {
+      string st = "inside";
+      if(px > BK_g_ib[n - 1].hi) st = "ABOVE IB high";
+      if(px < BK_g_ib[n - 1].lo) st = "BELOW IB low";
+      BK_AddRow("Today IB", BK_Px(BK_g_ib[n - 1].lo) + " - " + BK_Px(BK_g_ib[n - 1].hi) + "  " + st, txt, 0);
+      int tot = BK_g_ibUp + BK_g_ibDn + BK_g_ibBoth + BK_g_ibNone;
+      BK_AddRow("IB break stats", "up " + BK_Pct(BK_g_ibUp, tot) + " | down " + BK_Pct(BK_g_ibDn, tot) + " | both " + BK_Pct(BK_g_ibBoth, tot) + " | none " + BK_Pct(BK_g_ibNone, tot), txt, 0);
+   }
+   else BK_AddRow("IB", "loading M5 history...", clrSilver, 0);
+
+   BK_AddRow("FIXES & FLOWS", "", acc, 2);
+   BK_AddRow("4pm fix reversal", BK_g_fixN > 0 ? StringFormat("%.0f%% of %d days", BK_g_fixRev, BK_g_fixN) : "loading...", txt, 0);
+   BK_AddRow("Fix times", "WM/R 16:00 London; gold LBMA 10:30 + 15:00 London", clrDimGray, 0);
+
+   BK_AddRow("TREND & INTERMARKET", "", acc, 2);
+   BK_AddRow("CTA trend", BK_DirStr(BK_g_cta), BK_DirClr(BK_g_cta), 0);
+   BK_AddRow("Mom/Regime/Donch", BK_Arrow(BK_g_tsmom) + " / " + BK_Arrow(BK_g_regime) + " / " + BK_Arrow(BK_g_donch), txt, 0);
+   if(BK_g_imOk)
+      BK_AddRow("Intermkt " + BK_g_imSym, StringFormat("%s  corr %+.2f", BK_g_imTrend > 0 ? "rising" : "falling", BK_g_imCorr),
+             BK_DirClr(BK_InpIMInverse ? -BK_g_imTrend : BK_g_imTrend), 0);
+   else BK_AddRow("Intermarket", "no dollar index symbol (set one in inputs)", clrDimGray, 0);
+
+   BK_AddRow("SEASONALITY (" + IntegerToString(BK_InpSeasDays) + " days H1)", "", acc, 2);
+   MqlDateTime now;
+   TimeToStruct(TimeCurrent(), now);
+   int h = now.hour;
+   BK_AddRow("This hour (" + IntegerToString(h) + ":00)", StringFormat("%+.1f bp avg  t=%.1f", BK_g_hrMean[h], BK_g_hrT[h]),
+          MathAbs(BK_g_hrT[h]) >= 2 ? BK_DirClr(BK_g_hrMean[h] > 0 ? 1 : -1) : txt, 0);
+   int bu = -1, be = -1;
+   for(int k = 0; k < 24; k++)
+   {
+      if(BK_g_hrN[k] < 10) continue;
+      if(bu < 0 || BK_g_hrT[k] > BK_g_hrT[bu]) bu = k;
+      if(be < 0 || BK_g_hrT[k] < BK_g_hrT[be]) be = k;
+   }
+   if(bu >= 0) BK_AddRow("Best / worst hour", StringFormat("%02d:00 (t %.1f) / %02d:00 (t %.1f)", bu, BK_g_hrT[bu], be, BK_g_hrT[be]), txt, 0);
+   string dn[7] = {"Sun","Mon","Tue","Wed","Thu","Fri","Sat"};
+   string dw = "";
+   for(int k = 1; k <= 5; k++) dw += dn[k] + StringFormat(" %+.1f ", BK_g_dwMean[k]);
+   BK_AddRow("Weekday avg (bp/h)", dw, txt, 0);
+
+   int rows = BK_InpPanelRight ? (BK_NB + BK_InpBtnCols - 1) / BK_InpBtnCols : 1;
+   int rh = BK_InpFontSize + 7, W = BK_InpPanelRight ? BK_InpPanelW : 380;
+   int x = BK_InpPanelRight ? BK_PanelX() : BK_InpBtnX;
+   int y = (BK_InpPanelRight ? BK_InpPanelY : BK_InpBtnY) + rows * 20 + 4;
+   int vx = 122;
+   BK_WrapRows((int)((W - vx - 8) / (BK_InpFontSize * 0.75)));
+   string bg = BK_PFX + "D_bg";
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, BK_g_dn * rh + 12);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,20,28');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'70,80,100');
+   for(int i = 0; i < BK_g_dn; i++)
+   {
+      int yy = y + 6 + i * rh;
+      string kn = BK_PFX + "D_k" + IntegerToString(i), vn = BK_PFX + "D_v" + IntegerToString(i);
+      if(BK_g_dt[i] == 1)      { BK_Lbl(kn, x + 10, yy, BK_g_dk[i], BK_g_dc[i], BK_InpFontSize + 1); BK_Lbl(vn, x + 10, yy, " ", txt, BK_InpFontSize); }
+      else if(BK_g_dt[i] == 2) { BK_Lbl(kn, x + 8, yy + 2, "-- " + BK_g_dk[i] + " --", BK_g_dc[i], BK_InpFontSize); BK_Lbl(vn, x + 10, yy, " ", txt, BK_InpFontSize); }
+      else                  { BK_Lbl(kn, x + 10, yy, BK_g_dk[i], C'140,150,170', BK_InpFontSize); BK_Lbl(vn, x + vx, yy, BK_g_dv[i], BK_g_dc[i], BK_InpFontSize); }
+   }
+   for(int i = BK_g_dn; i < BK_g_prevRows; i++)
+   {
+      ObjectDelete(0, BK_PFX + "D_k" + IntegerToString(i));
+      ObjectDelete(0, BK_PFX + "D_v" + IntegerToString(i));
+   }
+   BK_g_prevRows = BK_g_dn;
+}
+
+string BK_Arrow(int d) { return d > 0 ? BK_SYM_UP : (d < 0 ? BK_SYM_DN : "-"); }
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int BK_OnInit()
+{
+   SetIndexBuffer(BK_BUF0 + 0, BkBuf, INDICATOR_DATA);
+   PlotIndexSetDouble(BK_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   BK_SYM_UP = ShortToString(0x25B2); BK_SYM_DN = ShortToString(0x25BC); BK_SYM_DOT = ShortToString(0x25CF);
+   BK_LoadStates();
+   BK_DrawButtons();
+   EventSetTimer(60);
+   IndicatorSetString(INDICATOR_SHORTNAME, "Institutional Levels");
+   return(INIT_SUCCEEDED);
+}
+
+void BK_OnDeinit(const int reason)
+{
+   EventKillTimer();
+   ObjectsDeleteAll(0, BK_PFX);
+   ChartRedraw();
+}
+
+void BK_OnTimer()
+{
+   if(BK_g_total < 50) return;
+   BK_ComputeIntermarket();
+   BK_ComputeVote();
+   BK_DrawPanel(BK_g_c[BK_g_total - 1]);
+   ChartRedraw();
+}
+
+void BK_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_CHART_CHANGE && BK_g_total > 50) { BK_DrawButtons(); BK_DrawPanel(BK_g_c[BK_g_total - 1]); ChartRedraw(); return; }
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+   string bp = BK_PFX + "B_";
+   if(StringFind(sparam, bp) != 0) return;
+   int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
+   if(i < 0 || i >= BK_NB) return;
+   BK_g_on[i] = !BK_g_on[i];
+   BK_SaveStates();
+   BK_DrawButtons();
+   if(BK_g_total > 50) { BK_DrawAll(); BK_DrawPanel(BK_g_c[BK_g_total - 1]); }
+   ChartRedraw();
+}
+
+int BK_OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < 60) return(0);
+   if(time[rates_total - 1] != BK_g_lastBar || prev_calculated == 0)
+   {
+      BK_g_lastBar = time[rates_total - 1];
+      BK_g_total = rates_total;
+      ArrayCopy(BK_g_o, open); ArrayCopy(BK_g_h, high); ArrayCopy(BK_g_l, low);
+      ArrayCopy(BK_g_c, close); ArrayCopy(BK_g_t, time);
+      BK_Compute();
+      BK_DrawAll();
+   }
+   else if(BK_g_total == rates_total)
+   {
+      BK_g_c[rates_total - 1] = close[rates_total - 1];
+   }
+   BK_DrawButtons();
+   BK_DrawPanel(close[rates_total - 1]);
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+
+
+
+//==================================================================
 // SUITE HUB
 //   * method menu (one button per method, shows that method's vote)
 //   * OVERALL signal = confluence of all methods
 //   * SOLO / ALL view
 //==================================================================
 #define HUB_PFX "SMHUB_"
-#define HUB_NM  8
+#define HUB_NM  9
 #define HUB_NA  -9
 
-string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT"};
+string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
 string   g_hubLearn[HUB_NM] =
 {
    "SMC: market structure (BOS/CHoCH), order blocks, FVG, liquidity. Vote = swing trend when internal structure agrees.",
@@ -5559,7 +6482,8 @@ string   g_hubLearn[HUB_NM] =
    "Order flow: who is hitting the market now (tick-rule buy vs sell flow, estimated delta). Vote = 1h flow > 55% one side.",
    "Pending / hidden orders and liquidity: price is drawn to the bigger untouched stop pool (draw on liquidity) within 3 ATR.",
    "Whale: VSA climax/absorption, Wyckoff spring/upthrust, CVD divergence, VWAP. Vote = Whale Score beyond +/-15.",
-   "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs."
+   "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs.",
+   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality."
 };
 int      g_hubVote[HUB_NM];
 string   g_hubWhy[HUB_NM];
@@ -5570,7 +6494,7 @@ datetime g_hubLastBar = 0;
 string   g_hubUp = "", g_hubDn = "";
 double   HubBuf[];
 
-int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = AI LEARN
+int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = AI LEARN
 bool Hub_Visible(int m) { return !g_hubSolo || m == Hub_Active(); }
 
 string Hub_Dir(int d) { return d > 0 ? "BULL" : (d < 0 ? "BEAR" : "FLAT"); }
@@ -5704,6 +6628,13 @@ int Vote_SENT(string &why)
    return v > 0 ? 1 : (v < 0 ? -1 : 0);
 }
 
+int Vote_BANKS(string &why)
+{
+   if(BK_g_total < 50) { why = "loading"; return HUB_NA; }
+   why = BK_g_voteWhy;
+   return BK_g_vote;
+}
+
 void Hub_Compute()
 {
    string w;
@@ -5715,6 +6646,7 @@ void Hub_Compute()
    g_hubVote[5] = Vote_PEND(w);  g_hubWhy[5] = w;
    g_hubVote[6] = Vote_WHALE(w); g_hubWhy[6] = w;
    g_hubVote[7] = Vote_SENT(w);  g_hubWhy[7] = w;
+   g_hubVote[8] = Vote_BANKS(w); g_hubWhy[8] = w;
    g_hubBuy = 0; g_hubSell = 0; g_hubN = 0;
    for(int k = 0; k < HUB_NM; k++)
    {
@@ -5916,7 +6848,7 @@ void Hub_AIPanel()
 {
    string pf = HUB_PFX + "ai_";
    ObjectsDeleteAll(0, pf);
-   if(g_hubActive != 8) return;
+   if(g_hubActive != HUB_NM) return;
    string k[]; string v[]; color c[];
    int n = 0;
    color txt = C'200,205,215', acc = clrGold;
@@ -6040,8 +6972,8 @@ void Hub_Draw()
       int v = g_aiVote;
       string sym = (v == HUB_NA) ? "..." : StringFormat("%.0f%%", 100 * g_aiP);
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (g_hubActive == 8);
-      Hub_Btn(HUB_PFX + "m8", x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
+      bool act = (g_hubActive == HUB_NM);
+      Hub_Btn(HUB_PFX + "m" + IntegerToString(HUB_NM), x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
               act ? clrGold : C'20,20,25', 7,
               "AI LEARNING: learns from this chart's history which methods actually worked (logistic regression, tested on unseen bars). Click for details.");
    }
@@ -6084,6 +7016,12 @@ void Hub_RedrawEngines()
       WH_DrawButtons();
       WH_DrawPanel(WH_g_c[WH_g_total - 1]);
    }
+   if(BK_g_total > 50)
+   {
+      BK_DrawAll();
+      BK_DrawButtons();
+      BK_DrawPanel(BK_g_c[BK_g_total - 1]);
+   }
 }
 
 void Hub_Click(string name)
@@ -6115,6 +7053,8 @@ int OnInit()
    if(r != INIT_SUCCEEDED) return(r);
    r = WH_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
+   r = BK_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -6129,6 +7069,7 @@ void OnDeinit(const int reason)
    SMC_OnDeinit(reason);
    OF_OnDeinit(reason);
    WH_OnDeinit(reason);
+   BK_OnDeinit(reason);
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -6138,6 +7079,7 @@ void OnTimer()
 {
    OF_OnTimer();
    WH_OnTimer();
+   BK_OnTimer();
    Hub_Compute();
    Hub_Draw();
    ChartRedraw();
@@ -6158,6 +7100,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    SMC_OnChartEvent(id, lparam, dparam, sparam);
    OF_OnChartEvent(id, lparam, dparam, sparam);
    WH_OnChartEvent(id, lparam, dparam, sparam);
+   BK_OnChartEvent(id, lparam, dparam, sparam);
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -6175,6 +7118,7 @@ int OnCalculate(const int rates_total,
    SMC_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+   BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    if(prev_calculated == 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)

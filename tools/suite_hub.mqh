@@ -5,10 +5,10 @@
 //   * SOLO / ALL view
 //==================================================================
 #define HUB_PFX "SMHUB_"
-#define HUB_NM  8
+#define HUB_NM  9
 #define HUB_NA  -9
 
-string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT"};
+string   g_hubName[HUB_NM] = {"SMC","ICT","AMD","PATTERNS","ORDER FLOW","PENDING","WHALE","SENTIMENT","BANKS"};
 string   g_hubLearn[HUB_NM] =
 {
    "SMC: market structure (BOS/CHoCH), order blocks, FVG, liquidity. Vote = swing trend when internal structure agrees.",
@@ -18,7 +18,8 @@ string   g_hubLearn[HUB_NM] =
    "Order flow: who is hitting the market now (tick-rule buy vs sell flow, estimated delta). Vote = 1h flow > 55% one side.",
    "Pending / hidden orders and liquidity: price is drawn to the bigger untouched stop pool (draw on liquidity) within 3 ATR.",
    "Whale: VSA climax/absorption, Wyckoff spring/upthrust, CVD divergence, VWAP. Vote = Whale Score beyond +/-15.",
-   "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs."
+   "Sentiment: retail positioning (contrarian), OANDA positions, COT large speculators. Needs the feeder EAs.",
+   "Banks / institutions: daily-weekly-monthly opens, Initial Balance, ADR exhaustion, CTA trend (time-series momentum), dollar index, hour-of-day seasonality."
 };
 int      g_hubVote[HUB_NM];
 string   g_hubWhy[HUB_NM];
@@ -29,7 +30,7 @@ datetime g_hubLastBar = 0;
 string   g_hubUp = "", g_hubDn = "";
 double   HubBuf[];
 
-int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = AI LEARN
+int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = AI LEARN
 bool Hub_Visible(int m) { return !g_hubSolo || m == Hub_Active(); }
 
 string Hub_Dir(int d) { return d > 0 ? "BULL" : (d < 0 ? "BEAR" : "FLAT"); }
@@ -163,6 +164,13 @@ int Vote_SENT(string &why)
    return v > 0 ? 1 : (v < 0 ? -1 : 0);
 }
 
+int Vote_BANKS(string &why)
+{
+   if(BK_g_total < 50) { why = "loading"; return HUB_NA; }
+   why = BK_g_voteWhy;
+   return BK_g_vote;
+}
+
 void Hub_Compute()
 {
    string w;
@@ -174,6 +182,7 @@ void Hub_Compute()
    g_hubVote[5] = Vote_PEND(w);  g_hubWhy[5] = w;
    g_hubVote[6] = Vote_WHALE(w); g_hubWhy[6] = w;
    g_hubVote[7] = Vote_SENT(w);  g_hubWhy[7] = w;
+   g_hubVote[8] = Vote_BANKS(w); g_hubWhy[8] = w;
    g_hubBuy = 0; g_hubSell = 0; g_hubN = 0;
    for(int k = 0; k < HUB_NM; k++)
    {
@@ -375,7 +384,7 @@ void Hub_AIPanel()
 {
    string pf = HUB_PFX + "ai_";
    ObjectsDeleteAll(0, pf);
-   if(g_hubActive != 8) return;
+   if(g_hubActive != HUB_NM) return;
    string k[]; string v[]; color c[];
    int n = 0;
    color txt = C'200,205,215', acc = clrGold;
@@ -499,8 +508,8 @@ void Hub_Draw()
       int v = g_aiVote;
       string sym = (v == HUB_NA) ? "..." : StringFormat("%.0f%%", 100 * g_aiP);
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (g_hubActive == 8);
-      Hub_Btn(HUB_PFX + "m8", x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
+      bool act = (g_hubActive == HUB_NM);
+      Hub_Btn(HUB_PFX + "m" + IntegerToString(HUB_NM), x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
               act ? clrGold : C'20,20,25', 7,
               "AI LEARNING: learns from this chart's history which methods actually worked (logistic regression, tested on unseen bars). Click for details.");
    }
@@ -543,6 +552,12 @@ void Hub_RedrawEngines()
       WH_DrawButtons();
       WH_DrawPanel(WH_g_c[WH_g_total - 1]);
    }
+   if(BK_g_total > 50)
+   {
+      BK_DrawAll();
+      BK_DrawButtons();
+      BK_DrawPanel(BK_g_c[BK_g_total - 1]);
+   }
 }
 
 void Hub_Click(string name)
@@ -574,6 +589,8 @@ int OnInit()
    if(r != INIT_SUCCEEDED) return(r);
    r = WH_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
+   r = BK_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -588,6 +605,7 @@ void OnDeinit(const int reason)
    SMC_OnDeinit(reason);
    OF_OnDeinit(reason);
    WH_OnDeinit(reason);
+   BK_OnDeinit(reason);
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -597,6 +615,7 @@ void OnTimer()
 {
    OF_OnTimer();
    WH_OnTimer();
+   BK_OnTimer();
    Hub_Compute();
    Hub_Draw();
    ChartRedraw();
@@ -617,6 +636,7 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
    SMC_OnChartEvent(id, lparam, dparam, sparam);
    OF_OnChartEvent(id, lparam, dparam, sparam);
    WH_OnChartEvent(id, lparam, dparam, sparam);
+   BK_OnChartEvent(id, lparam, dparam, sparam);
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -634,6 +654,7 @@ int OnCalculate(const int rates_total,
    SMC_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    OF_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    WH_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+   BK_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
    if(prev_calculated == 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)

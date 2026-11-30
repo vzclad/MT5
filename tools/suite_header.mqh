@@ -8,7 +8,7 @@
 //|               the number of confirming methods, + VIEW SOLO/ALL  |
 //|   2nd row   : method buttons, each showing its own vote:         |
 //|               SMC | ICT | AMD | PATTERNS | ORDER FLOW | PENDING  |
-//|               | WHALE | SENTIMENT                                |
+//|               | WHALE | SENTIMENT | BANKS | AI LEARN             |
 //|   Click a method -> its function buttons + its dashboard appear  |
 //|   on the right. SOLO view draws only the selected method.        |
 //+------------------------------------------------------------------+
@@ -16,8 +16,8 @@
 #property version     "1.00"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment + overall confluence signal"
 #property indicator_chart_window
-#property indicator_buffers 19
-#property indicator_plots   19
+#property indicator_buffers 20
+#property indicator_plots   20
 
 // SMC engine (0-2)
 #property indicator_label1  "ICT Model Buy"
@@ -85,6 +85,9 @@
 // Hub (18)
 #property indicator_label19 "OVERALL signal (+2 strong buy .. -2 strong sell)"
 #property indicator_type19  DRAW_NONE
+// Banks engine (19)
+#property indicator_label20 "BANKS vote"
+#property indicator_type20  DRAW_NONE
 
 #include <Canvas\Canvas.mqh>
 
@@ -93,6 +96,7 @@
 #define OF_BUF0  3
 #define WH_BUF0  7
 #define HUB_BUF  18
+#define BK_BUF0  19
 
 input group "=== SUITE (overall signal) ==="
 input bool   InpHubSolo     = true;   // SOLO view: draw only the selected method
