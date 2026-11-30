@@ -487,12 +487,12 @@ double Imbalance(double px, double rangeATR)
 string Reasons(int bits)
 {
    string r = "";
-   if(bits & R_EQ)          r += "EQ ";
-   else if(bits & R_SWING)  r += "Swing ";
-   if(bits & R_PERIOD)      r += "PDH/PDL ";
-   if(bits & R_ROUND)       r += "Round# ";
-   if(bits & R_STOPS)       r += "Stops ";
-   if(bits & R_PROF)        r += "HVN ";
+   if((bits & R_EQ) != 0)          r += "EQ ";
+   else if((bits & R_SWING) != 0)  r += "Swing ";
+   if((bits & R_PERIOD) != 0)      r += "PDH/PDL ";
+   if((bits & R_ROUND) != 0)       r += "Round# ";
+   if((bits & R_STOPS) != 0)       r += "Stops ";
+   if((bits & R_PROF) != 0)        r += "HVN ";
    return r;
 }
 
