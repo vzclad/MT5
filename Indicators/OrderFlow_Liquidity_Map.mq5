@@ -34,6 +34,8 @@
 #property indicator_label4  "Cumulative delta (est.)"
 #property indicator_type4   DRAW_NONE
 
+#include <Canvas\Canvas.mqh>
+
 //==================================================================
 // INPUTS
 //==================================================================
@@ -63,14 +65,19 @@ input bool   InpUseOanda      = true;  // Read OANDA order book file (from feede
 input string InpOandaInst     = "";    // OANDA instrument (empty = auto, e.g. XAU_USD)
 input int    InpStaleMin      = 45;    // Mark OANDA data stale after N minutes
 input bool   InpUseDOM        = true;  // Use broker Depth of Market if available
+input string InpMyfxSymbol    = "";    // Myfxbook symbol (empty = auto, e.g. XAUUSD)
+input int    InpTickHours     = 24;    // Buy/sell flow from real ticks: hours (0 = off)
+input string InpOptionLevels  = "";    // FX option expiries today "price:size,..." e.g. 1.0900:1.2B,1.0950:800M
 
 input group "=== Display ==="
 input int    InpHistBars      = 14;    // Histogram max length (bars)
 input int    InpTopLevels     = 3;     // Labelled top levels per side
 input double InpMinShow       = 0.06;  // Hide rows weaker than this fraction of max
-input int    InpBtnX          = 400;   // Buttons / panel X
+input int    InpBtnX          = 10;    // Buttons X
 input int    InpBtnY          = 20;    // Buttons Y
 input int    InpFontSize      = 8;     // Panel font size
+input bool   InpPanelRight    = true;  // Panel on the right side of the chart
+input int    InpPanelY        = 20;    // Panel Y (when on the right)
 
 input group "=== Colors ==="
 input color  InpBuyColor      = C'38,166,154';  // Buyers
@@ -82,14 +89,16 @@ input color  InpPOCColor      = clrGold;        // POC
 // CONSTANTS / GLOBALS
 //==================================================================
 #define PFX   "OFLOW_"
-#define NBTN  6
+#define NBTN  8
 #define T_PROF 0
 #define T_MAP  1
 #define T_OANDA 2
 #define T_DOM  3
 #define T_LVL  4
-#define T_DASH 5
-string g_btnTxt[NBTN] = {"VOL PROFILE","BUY/SELL MAP","OANDA BOOK","BROKER DOM","KEY LEVELS","OF PANEL"};
+#define T_HEAT 5
+#define T_OPT  6
+#define T_DASH 7
+string g_btnTxt[NBTN] = {"VOL PROFILE","BUY/SELL MAP","OANDA BOOK","BROKER DOM","KEY LEVELS","LIQ HEATMAP","OPTION LVLS","OF PANEL"};
 bool   g_on[NBTN];
 
 // reason bits
@@ -128,6 +137,18 @@ double   g_domP[], g_domV[];
 int      g_domT[];
 ulong    g_domLastDraw = 0;
 
+// liquidity heatmap (history of resting stop pools)
+double   g_lvP[], g_lvW[];
+int      g_lvB[], g_lvE[], g_lvSide[];
+bool     g_lvRun[];
+// tick flow
+double   g_tkBuy = 0, g_tkSell = 0, g_tkBuy1 = 0, g_tkSell1 = 0;
+int      g_tkN = 0;
+bool     g_tkReal = false;
+// Myfxbook (from SmartMoney_Data_Feeder)
+bool     g_mfOk = false;
+double   g_mfLong = 0, g_mfShort = 0, g_mfAvgL = 0, g_mfAvgS = 0, g_mfPosL = 0, g_mfPosS = 0, g_mfVolL = 0, g_mfVolS = 0;
+
 string   g_dk[]; string g_dv[]; color g_dc[]; int g_dn = 0, g_prevRows = 0;
 int      g_obj = 0;
 
@@ -142,6 +163,82 @@ string NewName()          { g_obj++; return PFX + "o" + IntegerToString(g_obj); 
 double BinPrice(int b)    { return g_lo + (b + 0.5) * g_bin; }
 int    BinOf(double p)    { int b = (int)MathFloor((p - g_lo) / g_bin); return (b < 0 || b >= g_nb) ? -1 : b; }
 
+//==================================================================
+// CANVAS RENDERER - real alpha transparency for filled zones.
+// (MT5 filled rectangles invert colours where they overlap; a
+//  transparent bitmap behind the candles avoids that completely.)
+//==================================================================
+struct SRect { datetime t1; double p1; datetime t2; double p2; color c; uchar a; };
+CCanvas  g_cv;
+bool     g_cvOk = false;
+SRect    g_rl[];
+int      g_rn = 0;
+ulong    g_lastRender = 0;
+
+void Fill(datetime t1, double p1, datetime t2, double p2, color c, double alpha)
+{
+   if(g_rn >= ArraySize(g_rl)) ArrayResize(g_rl, g_rn + 256);
+   g_rl[g_rn].t1 = t1; g_rl[g_rn].p1 = p1; g_rl[g_rn].t2 = t2; g_rl[g_rn].p2 = p2;
+   g_rl[g_rn].c = c;
+   g_rl[g_rn].a = (uchar)MathMax(0, MathMin(255, (int)MathRound(alpha * 255.0)));
+   g_rn++;
+}
+
+int TimeToX(datetime t)
+{
+   int x = -100000, y = 0;
+   if(g_total > 0 && t > g_t[g_total - 1])
+   {
+      ChartTimePriceToXY(0, 0, g_t[g_total - 1], 0, x, y);
+      int bw = 1 << (int)ChartGetInteger(0, CHART_SCALE);
+      return x + (int)((t - g_t[g_total - 1]) / PeriodSeconds()) * bw;
+   }
+   ChartTimePriceToXY(0, 0, t, 0, x, y);
+   return x;
+}
+
+int PriceToY(double p)
+{
+   int x = 0, y = 0;
+   ChartTimePriceToXY(0, 0, g_t[g_total - 1], p, x, y);
+   return y;
+}
+
+void Render()
+{
+   if(g_total < 2) return;
+   int w = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   int h = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   if(w < 10 || h < 10) return;
+   string nm = PFX + "CV";
+   if(!g_cvOk || g_cv.Width() != w || g_cv.Height() != h || ObjectFind(0, nm) < 0)
+   {
+      if(g_cvOk) g_cv.Destroy();
+      g_cvOk = g_cv.CreateBitmapLabel(0, 0, nm, 0, 0, w, h, COLOR_FORMAT_ARGB_NORMALIZE);
+      if(!g_cvOk) return;
+      ObjectSetInteger(0, nm, OBJPROP_BACK, true);
+      ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+   }
+   g_cv.Erase(0);
+   for(int i = 0; i < g_rn; i++)
+   {
+      int x1 = TimeToX(g_rl[i].t1), x2 = TimeToX(g_rl[i].t2);
+      int y1 = PriceToY(g_rl[i].p1), y2 = PriceToY(g_rl[i].p2);
+      if(x1 > x2) { int tmp = x1; x1 = x2; x2 = tmp; }
+      if(y1 > y2) { int tmp = y1; y1 = y2; y2 = tmp; }
+      if(x2 < 0 || x1 >= w || y2 < 0 || y1 >= h) continue;
+      if(x1 < 0) x1 = 0;
+      if(y1 < 0) y1 = 0;
+      if(x2 >= w) x2 = w - 1;
+      if(y2 >= h) y2 = h - 1;
+      if(y2 == y1 && y2 < h - 1) y2++;
+      g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(g_rl[i].c, g_rl[i].a));
+   }
+   g_cv.Update(true);
+   g_lastRender = GetTickCount64();
+}
+
 color Blend(color c, double a)
 {
    int bg = (int)ChartGetInteger(0, CHART_COLOR_BACKGROUND);
@@ -152,15 +249,9 @@ color Blend(color c, double a)
    return (color)(r | (g << 8) | (b << 16));
 }
 
-void Box(datetime t1, double p1, datetime t2, double p2, color c)
+void Box(datetime t1, double p1, datetime t2, double p2, color c, double a = 0.8)
 {
-   string n = NewName();
-   if(!ObjectCreate(0, n, OBJ_RECTANGLE, 0, t1, p1, t2, p2)) return;
-   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
-   ObjectSetInteger(0, n, OBJPROP_FILL, true);
-   ObjectSetInteger(0, n, OBJPROP_BACK, true);
-   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
-   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+   Fill(t1, p1, t2, p2, c, a);
 }
 
 void HL(datetime t1, datetime t2, double p, color c, ENUM_LINE_STYLE st, int w)
@@ -282,6 +373,8 @@ void Compute()
    ComputeValueArea();
 
    // ---------- 2. structural liquidity (stops beyond swings) ----------
+   ArrayResize(g_lvP, 0); ArrayResize(g_lvW, 0); ArrayResize(g_lvB, 0);
+   ArrayResize(g_lvE, 0); ArrayResize(g_lvSide, 0); ArrayResize(g_lvRun, 0);
    double sufMaxH[], sufMinL[];
    ArrayResize(sufMaxH, g_total + 1); ArrayResize(sufMinL, g_total + 1);
    sufMaxH[g_total] = -DBL_MAX; sufMinL[g_total] = DBL_MAX;
@@ -312,6 +405,7 @@ void Compute()
             double w = wp * MathSqrt(touches) * vf * decay * (swept ? InpSweepKeep : 1.0);
             AddAt(stB, g_rb, lvl + off, w, touches > 1 ? (R_SWING | R_EQ) : R_SWING);   // buy stops above high
             AddAt(stS, g_rs, lvl, 0.4 * w, R_SWING);                                       // sell limits at high
+            AddLevel(p, lvl, wp * MathSqrt(touches) * vf, 1, off);
          }
          if(Pivot(p, len, false))
          {
@@ -322,6 +416,7 @@ void Compute()
             double w = wp * MathSqrt(touches) * vf * decay * (swept ? InpSweepKeep : 1.0);
             AddAt(stS, g_rs, lvl - off, w, touches > 1 ? (R_SWING | R_EQ) : R_SWING);  // sell stops below low
             AddAt(stB, g_rb, lvl, 0.4 * w, R_SWING);                                      // buy limits at low
+            AddLevel(p, lvl, wp * MathSqrt(touches) * vf, -1, off);
          }
       }
    }
@@ -413,6 +508,9 @@ void Compute()
       else       { g_sell[i] += 0.10 * pf[i]; if(pf[i] > 0.6) g_rs[i] |= R_PROF; }
    }
 
+   ComputeTicks();
+   LoadMyfx();
+
    // ---------- buffers ----------
    ArrayInitialize(BufCD, EMPTY_VALUE);
    double cd = 0;
@@ -427,6 +525,89 @@ void Compute()
    BufBuyWall[last]  = (bw >= 0) ? BinPrice(bw) : EMPTY_VALUE;
    BufSellWall[last] = (sw >= 0) ? BinPrice(sw) : EMPTY_VALUE;
    BufImb[last] = Imbalance(px, 2.0);
+}
+
+// one resting stop pool: from its pivot until the bar that swept it
+void AddLevel(int p, double lvl, double w, int side, double off)
+{
+   int e = -1;
+   bool run = false;
+   for(int j = p + 1; j < g_total; j++)
+   {
+      if(side == 1 && g_h[j] > lvl + off)  { e = j; run = (g_c[j] < lvl); break; }
+      if(side == -1 && g_l[j] < lvl - off) { e = j; run = (g_c[j] > lvl); break; }
+   }
+   int n = ArraySize(g_lvP);
+   ArrayResize(g_lvP, n + 1); ArrayResize(g_lvW, n + 1); ArrayResize(g_lvB, n + 1);
+   ArrayResize(g_lvE, n + 1); ArrayResize(g_lvSide, n + 1); ArrayResize(g_lvRun, n + 1);
+   g_lvP[n] = (side == 1) ? lvl + off : lvl - off;
+   g_lvW[n] = w; g_lvB[n] = p; g_lvE[n] = e; g_lvSide[n] = side; g_lvRun[n] = run;
+}
+
+// buy / sell flow from real ticks: exchange trade flags if the broker sends them,
+// otherwise the tick rule (mid price up = buyer initiated, down = seller initiated)
+void ComputeTicks()
+{
+   g_tkBuy = 0; g_tkSell = 0; g_tkBuy1 = 0; g_tkSell1 = 0; g_tkN = 0; g_tkReal = false;
+   if(InpTickHours <= 0) return;
+   MqlTick tk[];
+   ulong to   = (ulong)TimeCurrent() * 1000;
+   ulong from = to - (ulong)InpTickHours * 3600 * 1000;
+   int n = CopyTicksRange(_Symbol, tk, COPY_TICKS_ALL, from, to);
+   if(n <= 0) return;
+   ulong h1 = to - 3600 * 1000;
+   double prevMid = 0;
+   for(int i = 0; i < n; i++)
+   {
+      int side = 0;
+      double w = 1;
+      bool fb = (tk[i].flags & TICK_FLAG_BUY) != 0, fs = (tk[i].flags & TICK_FLAG_SELL) != 0;
+      if(fb != fs)
+      {
+         side = fb ? 1 : -1;
+         g_tkReal = true;
+         w = (tk[i].volume_real > 0) ? tk[i].volume_real : (tk[i].volume > 0 ? (double)tk[i].volume : 1.0);
+      }
+      else
+      {
+         if(tk[i].bid <= 0 || tk[i].ask <= 0) continue;
+         double mid = (tk[i].bid + tk[i].ask) / 2.0;
+         if(prevMid > 0) side = (mid > prevMid) ? 1 : (mid < prevMid ? -1 : 0);
+         prevMid = mid;
+         if(side == 0) continue;
+      }
+      if(side == 1) g_tkBuy += w; else g_tkSell += w;
+      if((ulong)tk[i].time_msc >= h1) { if(side == 1) g_tkBuy1 += w; else g_tkSell1 += w; }
+      g_tkN++;
+   }
+}
+
+string MyfxName()
+{
+   if(StringLen(InpMyfxSymbol) > 0) return InpMyfxSymbol;
+   string s = OandaInst();
+   StringReplace(s, "_", "");
+   return s;
+}
+
+void LoadMyfx()
+{
+   g_mfOk = false;
+   string fn = "OFLM\\MYFX_" + MyfxName() + ".csv";
+   if(!FileIsExist(fn, FILE_COMMON)) return;
+   int h = FileOpen(fn, FILE_READ | FILE_CSV | FILE_COMMON | FILE_ANSI, ',');
+   if(h == INVALID_HANDLE) return;
+   FileReadNumber(h);
+   g_mfLong  = FileReadNumber(h);
+   g_mfShort = FileReadNumber(h);
+   g_mfAvgL  = FileReadNumber(h);
+   g_mfAvgS  = FileReadNumber(h);
+   g_mfPosL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfPosS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfVolL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfVolS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   FileClose(h);
+   g_mfOk = (g_mfLong + g_mfShort > 0);
 }
 
 void ProfileBar(double h, double l, double o, double c, double v)
@@ -507,6 +688,8 @@ bool LoadOanda()
    int h = FileOpen(fn, FILE_READ | FILE_CSV | FILE_COMMON | FILE_ANSI, ',');
    if(h == INVALID_HANDLE) return false;
    g_oaTime  = (datetime)(long)FileReadNumber(h);
+   if(g_oaTime < D'2001.01.01')      // old feeder wrote an unreadable time -> use the file time (local -> GMT)
+      g_oaTime = (datetime)FileGetInteger(h, FILE_MODIFY_DATE) - (TimeLocal() - TimeGMT());
    g_oaRef   = FileReadNumber(h);
    g_oaWidth = FileReadNumber(h);
    ArrayResize(g_oaP, 0); ArrayResize(g_oaL, 0); ArrayResize(g_oaS, 0);
@@ -544,16 +727,57 @@ void DrawColumn(int col, string title, const double &val[], int nbins, color c, 
       if(r < InpMinShow) continue;
       double p = BinPrice(i);
       int len = IMax(1, (int)MathRound(r * InpHistBars));
-      Box(FT(base), p - g_bin * 0.45, FT(base + len), p + g_bin * 0.45, Blend(c, 0.25 + 0.65 * r));
+      Box(FT(base), p - g_bin * 0.45, FT(base + len), p + g_bin * 0.45, c, 0.25 + 0.65 * r);
       top = MathMax(top, p);
    }
    if(top > -DBL_MAX) Txt(FT(base), top + 2 * g_bin, title, c, 7, ANCHOR_LEFT_LOWER);
+}
+
+void DrawHeatmap()
+{
+   int n = ArraySize(g_lvP);
+   double mx = 0;
+   for(int i = 0; i < n; i++) mx = MathMax(mx, g_lvW[i]);
+   if(mx <= 0) return;
+   double hh = g_bin * 0.5;
+   for(int i = 0; i < n; i++)
+   {
+      double r = g_lvW[i] / mx;
+      if(r < 0.08) continue;
+      datetime t1 = g_t[g_lvB[i]];
+      datetime t2 = (g_lvE[i] >= 0) ? g_t[g_lvE[i]] : FT(1);
+      color c = (g_lvSide[i] == 1) ? InpBuyColor : InpSellColor;
+      Fill(t1, g_lvP[i] - hh, t2, g_lvP[i] + hh, c, (g_lvE[i] >= 0 ? 0.10 : 0.22) + 0.5 * r);
+      if(g_lvE[i] >= 0 && g_lvRun[i] && r >= 0.35)
+         Txt(g_t[g_lvE[i]], g_lvP[i], "STOP RUN", c, 6, g_lvSide[i] == 1 ? ANCHOR_LOWER : ANCHOR_UPPER);
+   }
+}
+
+void DrawOptions()
+{
+   if(StringLen(InpOptionLevels) == 0) return;
+   string items[];
+   int n = StringSplit(InpOptionLevels, ',', items);
+   datetime t1 = g_t[IMax(g_start, g_total - 48)];
+   for(int i = 0; i < n; i++)
+   {
+      string it = items[i];
+      StringTrimLeft(it); StringTrimRight(it);
+      string kv[];
+      if(StringSplit(it, ':', kv) < 1) continue;
+      double p = StringToDouble(kv[0]);
+      if(p <= 0) continue;
+      string sz = (ArraySize(kv) > 1) ? kv[1] : "";
+      HL(t1, FT(2), p, clrMediumOrchid, STYLE_DASHDOTDOT, 2);
+      Txt(t1, p, "OPTION EXPIRY " + Px(p) + "  " + sz + "  (10am NY cut magnet)", clrMediumOrchid, 7, ANCHOR_LEFT_LOWER);
+   }
 }
 
 void DrawMap()
 {
    ObjectsDeleteAll(0, PFX + "o");
    g_obj = 0;
+   g_rn = 0;
    if(g_total < 50 || g_nb <= 0) return;
    int last = g_total - 1;
    double px = g_c[last];
@@ -581,8 +805,8 @@ void DrawMap()
             if(p < g_lo || p > g_lo + g_nb * g_bin) continue;
             int lb = (int)MathRound(g_oaL[i] / mx * InpHistBars);
             int sb = (int)MathRound(g_oaS[i] / mx * InpHistBars);
-            if(lb > 0) Box(FT(base), p, FT(base + lb), p + hw, Blend(InpBuyColor, stale ? 0.3 : 0.85));
-            if(sb > 0) Box(FT(base), p - hw, FT(base + sb), p, Blend(InpSellColor, stale ? 0.3 : 0.85));
+            if(lb > 0) Box(FT(base), p, FT(base + lb), p + hw, InpBuyColor, stale ? 0.3 : 0.85);
+            if(sb > 0) Box(FT(base), p - hw, FT(base + sb), p, InpSellColor, stale ? 0.3 : 0.85);
             topP = MathMax(topP, p);
          }
          MqlDateTime dt; TimeToStruct(g_oaTime, dt);
@@ -625,7 +849,7 @@ void DrawMap()
          int len = IMax(1, (int)MathRound(r * span));
          bool inVA = (i >= g_val && i <= g_vah);
          double p = BinPrice(i);
-         Box(t0, p - g_bin * 0.45, g_t[IMin(g_start + len, last)], p + g_bin * 0.45, Blend(InpProfColor, inVA ? 0.55 : 0.30));
+         Box(t0, p - g_bin * 0.45, g_t[IMin(g_start + len, last)], p + g_bin * 0.45, InpProfColor, inVA ? 0.55 : 0.30);
       }
       HL(t0, FT(1), BinPrice(g_poc), InpPOCColor, STYLE_SOLID, 2);
       HL(t0, FT(1), BinPrice(g_vah), InpProfColor, STYLE_DASH, 1);
@@ -636,6 +860,14 @@ void DrawMap()
    }
 
    if(g_on[T_LVL]) DrawTopLevels(px);
+   if(g_on[T_HEAT]) DrawHeatmap();
+   if(g_on[T_OPT])  DrawOptions();
+   Render();
+   // keep buttons and panel above the freshly drawn chart objects
+   ObjectsDeleteAll(0, PFX + "D_");
+   g_prevRows = 0;
+   ObjectsDeleteAll(0, PFX + "B_");
+   DrawButtons();
 }
 
 void DrawTopLevels(double px)
@@ -703,7 +935,7 @@ void DrawButtons()
          ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
       }
       ObjectSetInteger(0, n, OBJPROP_XDISTANCE, InpBtnX + i * 82);
-      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, InpBtnY + 44);
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, InpBtnY);
       ObjectSetInteger(0, n, OBJPROP_XSIZE, 80);
       ObjectSetInteger(0, n, OBJPROP_YSIZE, 18);
       ObjectSetString(0, n, OBJPROP_TEXT, g_btnTxt[i]);
@@ -753,12 +985,21 @@ void DrawPanel(double px)
    AddRow("Data", src, txt);
    double imb = Imbalance(px, 2.0);
    double bp = 50.0 * (1 + imb);
-   AddRow("Buyers vs Sellers", StringFormat("%.0f%% / %.0f%%  (within 2 ATR)", bp, 100 - bp), imb > 0.1 ? InpBuyColor : (imb < -0.1 ? InpSellColor : txt));
+   AddRow("Est. buyers/sellers", StringFormat("%.0f%% / %.0f%%  (within 2 ATR)", bp, 100 - bp), imb > 0.1 ? InpBuyColor : (imb < -0.1 ? InpSellColor : txt));
    int bw = StrongestNear(true, px), sw = StrongestNear(false, px);
    AddRow("Biggest buyers", bw >= 0 ? Px(BinPrice(bw)) + "  " + (BinPrice(bw) > px ? "(buy stops)" : "(buy limits)") : "-", InpBuyColor);
    AddRow("Biggest sellers", sw >= 0 ? Px(BinPrice(sw)) + "  " + (BinPrice(sw) < px ? "(sell stops)" : "(sell limits)") : "-", InpSellColor);
    double tv = g_buyVolWin + g_sellVolWin;
    AddRow("Delta (window)", tv > 0 ? StringFormat("%+.1f%%  buy %.0f%%", 100.0 * g_deltaWin / tv, 100.0 * g_buyVolWin / tv) : "-", g_deltaWin >= 0 ? InpBuyColor : InpSellColor);
+   if(g_tkN > 0)
+   {
+      double tt = g_tkBuy + g_tkSell, t1 = g_tkBuy1 + g_tkSell1;
+      AddRow(g_tkReal ? "Real trade flow" : "Tick flow " + IntegerToString(InpTickHours) + "h",
+             StringFormat("buy %.0f%% / sell %.0f%%  (%d ticks)", 100.0 * g_tkBuy / tt, 100.0 * g_tkSell / tt, g_tkN),
+             g_tkBuy >= g_tkSell ? InpBuyColor : InpSellColor);
+      if(t1 > 0) AddRow("Tick flow 1h", StringFormat("buy %.0f%% / sell %.0f%%", 100.0 * g_tkBuy1 / t1, 100.0 * g_tkSell1 / t1),
+                        g_tkBuy1 >= g_tkSell1 ? InpBuyColor : InpSellColor);
+   }
    if(g_poc >= 0)
    {
       AddRow("POC", Px(BinPrice(g_poc)), InpPOCColor);
@@ -779,10 +1020,19 @@ void DrawPanel(double px)
       AddRow("OANDA snapshot", TimeToString(g_oaTime, TIME_DATE | TIME_MINUTES) + " GMT", txt);
    }
    else AddRow("OANDA", "run OANDA_OrderBook_Feeder EA", clrDimGray);
+   if(g_mfOk)
+   {
+      if(g_mfPosL + g_mfPosS > 0) AddRow("Retail traders", StringFormat("%.0f buyers / %.0f sellers", g_mfPosL, g_mfPosS), txt);
+      AddRow("Retail % / lots", StringFormat("%.0f%% / %.0f%%   %.0f / %.0f lots", g_mfLong, g_mfShort, g_mfVolL, g_mfVolS),
+             g_mfLong >= 60 ? InpSellColor : (g_mfShort >= 60 ? InpBuyColor : txt));
+      if(g_mfAvgL > 0) AddRow("Retail avg entry", "long " + Px(g_mfAvgL) + " / short " + Px(g_mfAvgS), txt);
+   }
+   else AddRow("Myfxbook", "run SmartMoney_Data_Feeder EA", clrDimGray);
    AddRow("Broker DOM", g_domHas ? "LIVE" : (g_domSub ? "subscribed, empty" : "not provided by broker"), g_domHas ? InpBuyColor : clrDimGray);
    AddRow("Note", "estimates = relative score, not lots", clrDimGray);
 
-   int rh = InpFontSize + 7, W = 380, x = InpBtnX, y = InpBtnY + 66;
+   int rh = InpFontSize + 7, W = 380, x = InpBtnX, y = InpBtnY + 26;
+   if(InpPanelRight) { x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10; y = InpPanelY; }
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -837,22 +1087,24 @@ void OnDeinit(const int reason)
 {
    EventKillTimer();
    if(g_domSub) MarketBookRelease(_Symbol);
+   if(g_cvOk) g_cv.Destroy();
    ObjectsDeleteAll(0, PFX);
    ChartRedraw();
 }
 
 void OnTimer()
 {
-   if(!InpUseOanda) return;
-   datetime before = g_oaTime;
-   bool wasOk = g_oaOk;
-   LoadOanda();
-   if(g_oaOk != wasOk || g_oaTime != before)
+   if(g_total <= 0) return;
+   LoadMyfx();
+   if(InpUseOanda)
    {
-      DrawMap();
-      if(g_total > 0) DrawPanel(g_c[g_total - 1]);
-      ChartRedraw();
+      datetime before = g_oaTime;
+      bool wasOk = g_oaOk;
+      LoadOanda();
+      if(g_oaOk != wasOk || g_oaTime != before) DrawMap();
    }
+   DrawPanel(g_c[g_total - 1]);
+   ChartRedraw();
 }
 
 void OnBookEvent(const string &symbol)
@@ -880,6 +1132,13 @@ void OnBookEvent(const string &symbol)
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
+   if(id == CHARTEVENT_CHART_CHANGE && g_total > 0)
+   {
+      Render();
+      DrawPanel(g_c[g_total - 1]);
+      ChartRedraw();
+      return;
+   }
    if(id != CHARTEVENT_OBJECT_CLICK) return;
    string bp = PFX + "B_";
    if(StringFind(sparam, bp) != 0) return;
@@ -924,6 +1183,7 @@ int OnCalculate(const int rates_total,
    {
       g_c[rates_total - 1] = close[rates_total - 1];
    }
+   if(GetTickCount64() - g_lastRender > 300) Render();
    DrawButtons();
    DrawPanel(close[rates_total - 1]);
    ChartRedraw();

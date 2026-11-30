@@ -167,13 +167,13 @@ The `OrderFlow_Liquidity_Map` tries to use your broker's DOM automatically.
    - **OrderFlow_Liquidity_Map:** `OANDA instrument` is auto (`XAU_USD`); set it if your symbol is unusual (e.g. `GOLD.m`).
 8. ☐ Button and panel positions: if panels overlap on a small screen, change `Buttons X / Y` in each indicator's Inputs.
 
+### FX option expiries (manual, optional)
+Every morning, check the "FX option expiries for today 10am New York cut" post on investingLive or Newsquawk. Copy the big strikes for your pair into OrderFlow → Inputs → `FX option expiries`, for example:
+`1.0900:1.2B,1.0950:800M`. Then turn on the **OPTION LVLS** button. These levels act as price magnets until 10:00 New York time.
+
 ### Default panel positions
 
-| Indicator | Buttons X / Y | Panel |
-|---|---|---|
-| SMC_ICT_Structure_Pro | 10 / 20 | below its buttons, left |
-| OrderFlow_Liquidity_Map | 400 / 20 (row at y=64) | x=400, below |
-| SmartMoney_Whale_Detector | 900 / 64 | x=900, below |
+All three indicators now place their panel on the **right side** of the chart (input `Panel on the right side` = true). Their buttons stay at the top-left. This layout is designed for **one indicator per chart**.
 
 ---
 

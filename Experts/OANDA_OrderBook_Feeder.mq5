@@ -20,7 +20,7 @@
 //|  Never share .set files that contain your token.                 |
 //+------------------------------------------------------------------+
 #property copyright "vzclad"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Feeds OANDA order book / position book to OrderFlow_Liquidity_Map (Common Files)"
 
 input string InpToken    = "";                                  // OANDA personal access token
@@ -81,6 +81,22 @@ string JsonStr(const string &js, string key, int from, int &endPos)
    return StringSubstr(js, p, e - p);
 }
 
+// OANDA sends either UNIX seconds ("1732950000.000000000") or RFC3339 ("2026-11-30T10:00:00.000000000Z")
+datetime ParseTime(string s)
+{
+   if(StringFind(s, "-") > 0)
+   {
+      string t = s;
+      int dot = StringFind(t, ".");
+      if(dot > 0) t = StringSubstr(t, 0, dot);
+      StringReplace(t, "Z", "");
+      StringReplace(t, "T", " ");
+      StringReplace(t, "-", ".");
+      return StringToTime(t);
+   }
+   return (datetime)(long)StringToDouble(s);
+}
+
 void Fetch(string inst, string endpoint, string suffix)
 {
    string url = Host() + "/v3/instruments/" + inst + "/" + endpoint;
@@ -107,7 +123,7 @@ void Fetch(string inst, string endpoint, string suffix)
    string sWidth = JsonStr(js, "bucketWidth", 0, e);
    double price = StringToDouble(sPrice);
    if(price <= 0) { Print("OANDA Feeder: unexpected reply for ", inst); return; }
-   long unixT = (long)StringToDouble(sTime);
+   long unixT = (long)ParseTime(sTime);
 
    string tmp = "OFLM\\" + inst + suffix + ".tmp";
    string fin = "OFLM\\" + inst + suffix;

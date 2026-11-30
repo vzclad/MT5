@@ -39,6 +39,8 @@
 #property indicator_label3  "Swing Trend"
 #property indicator_type3   DRAW_NONE
 
+#include <Canvas\Canvas.mqh>
+
 //==================================================================
 // ENUMS / INPUTS
 //==================================================================
@@ -74,7 +76,7 @@ input int    InpMaxLiq        = 3;     // Max BSL / SSL lines per side
 input group "=== Sessions (New York time) ==="
 input ENUM_TZMODE InpTZMode   = TZ_NY7; // Broker time zone mode
 input int    InpServerMinusNY = 7;     // Manual mode: server hour - NY hour
-input int    InpSessDays      = 3;     // Days of sessions to draw (M1-H1 charts)
+input int    InpSessDays      = 2;     // Days of sessions to draw (M1-H1 charts)
 input bool   InpSessFill      = true;  // Fill session boxes
 input int    InpAsiaS = 18;  input int InpAsiaE = 1;   // Asia range (start / end hour)
 input int    InpFraS  = 2;   input int InpFraE  = 3;   // Frankfurt
@@ -95,7 +97,7 @@ input int    InpPatLen        = 5;     // Pattern pivot length (zigzag)
 input double InpPatTolATR     = 0.5;   // Equal tops / shoulders tolerance x ATR
 input double InpPatMinATR     = 1.5;   // Minimum pattern height x ATR
 input int    InpPatExpiry     = 40;    // Bars to wait for neckline break
-input int    InpMaxPat        = 6;     // Max patterns drawn
+input int    InpMaxPat        = 4;     // Max patterns drawn
 
 input group "=== ICT Model 1 ==="
 input int    InpModelWindow   = 20;    // Sweep / failed swing must be within N bars of the BOS
@@ -105,7 +107,7 @@ input double InpSLBufATR      = 0.10;  // Stop buffer beyond sweep x ATR
 input int    InpModelMin      = 4;     // Minimum checklist score (of 8)
 input int    InpModelExpiry   = 30;    // Pending IOFED order expiry (bars)
 input bool   InpModelNeedBias = false; // Require HTF 1 trend agreement
-input int    InpMaxTrades     = 6;     // Trade boxes drawn
+input int    InpMaxTrades     = 3;     // Trade boxes drawn
 
 input group "=== SMT Divergence ==="
 input string InpSMTSymbol     = "";    // Correlated symbol (e.g. XAGUSD, EURUSD, DXY) - empty = off
@@ -117,6 +119,8 @@ input int    InpBtnY          = 20;    // Buttons Y
 input int    InpBtnW          = 72;    // Button width
 input int    InpBtnPerRow     = 14;    // Buttons per row
 input int    InpFontSize      = 8;     // Dashboard font size
+input bool   InpPanelRight    = true;  // Dashboard on the right side of the chart
+input int    InpPanelY        = 20;    // Dashboard Y (when on the right)
 
 input group "=== Alerts ==="
 input bool   InpAlertPopup    = true;  // Popup
@@ -384,6 +388,82 @@ void Notify(string msg)
 {
    if(InpAlertPopup) Alert(msg);
    if(InpAlertPush)  SendNotification(msg);
+}
+
+//==================================================================
+// CANVAS RENDERER - real alpha transparency for filled zones.
+// (MT5 filled rectangles invert colours where they overlap; a
+//  transparent bitmap behind the candles avoids that completely.)
+//==================================================================
+struct SRect { datetime t1; double p1; datetime t2; double p2; color c; uchar a; };
+CCanvas  g_cv;
+bool     g_cvOk = false;
+SRect    g_rl[];
+int      g_rn = 0;
+ulong    g_lastRender = 0;
+
+void Fill(datetime t1, double p1, datetime t2, double p2, color c, double alpha)
+{
+   if(g_rn >= ArraySize(g_rl)) ArrayResize(g_rl, g_rn + 256);
+   g_rl[g_rn].t1 = t1; g_rl[g_rn].p1 = p1; g_rl[g_rn].t2 = t2; g_rl[g_rn].p2 = p2;
+   g_rl[g_rn].c = c;
+   g_rl[g_rn].a = (uchar)MathMax(0, MathMin(255, (int)MathRound(alpha * 255.0)));
+   g_rn++;
+}
+
+int TimeToX(datetime t)
+{
+   int x = -100000, y = 0;
+   if(g_total > 0 && t > g_t[g_total - 1])
+   {
+      ChartTimePriceToXY(0, 0, g_t[g_total - 1], 0, x, y);
+      int bw = 1 << (int)ChartGetInteger(0, CHART_SCALE);
+      return x + (int)((t - g_t[g_total - 1]) / PeriodSeconds()) * bw;
+   }
+   ChartTimePriceToXY(0, 0, t, 0, x, y);
+   return x;
+}
+
+int PriceToY(double p)
+{
+   int x = 0, y = 0;
+   ChartTimePriceToXY(0, 0, g_t[g_total - 1], p, x, y);
+   return y;
+}
+
+void Render()
+{
+   if(g_total < 2) return;
+   int w = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS);
+   int h = (int)ChartGetInteger(0, CHART_HEIGHT_IN_PIXELS, 0);
+   if(w < 10 || h < 10) return;
+   string nm = PFX + "CV";
+   if(!g_cvOk || g_cv.Width() != w || g_cv.Height() != h || ObjectFind(0, nm) < 0)
+   {
+      if(g_cvOk) g_cv.Destroy();
+      g_cvOk = g_cv.CreateBitmapLabel(0, 0, nm, 0, 0, w, h, COLOR_FORMAT_ARGB_NORMALIZE);
+      if(!g_cvOk) return;
+      ObjectSetInteger(0, nm, OBJPROP_BACK, true);
+      ObjectSetInteger(0, nm, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, nm, OBJPROP_HIDDEN, true);
+   }
+   g_cv.Erase(0);
+   for(int i = 0; i < g_rn; i++)
+   {
+      int x1 = TimeToX(g_rl[i].t1), x2 = TimeToX(g_rl[i].t2);
+      int y1 = PriceToY(g_rl[i].p1), y2 = PriceToY(g_rl[i].p2);
+      if(x1 > x2) { int tmp = x1; x1 = x2; x2 = tmp; }
+      if(y1 > y2) { int tmp = y1; y1 = y2; y2 = tmp; }
+      if(x2 < 0 || x1 >= w || y2 < 0 || y1 >= h) continue;
+      if(x1 < 0) x1 = 0;
+      if(y1 < 0) y1 = 0;
+      if(x2 >= w) x2 = w - 1;
+      if(y2 >= h) y2 = h - 1;
+      if(y2 == y1 && y2 < h - 1) y2++;
+      g_cv.FillRectangle(x1, y1, x2, y2, ColorToARGB(g_rl[i].c, g_rl[i].a));
+   }
+   g_cv.Update(true);
+   g_lastRender = GetTickCount64();
 }
 
 //==================================================================
@@ -1492,7 +1572,7 @@ void DrawOneZone(int i, int cat, bool used)
    datetime t1 = g_t[z.bar];
    datetime t2 = used ? g_t[IMax(z.rbar, z.bar + 1)] : FT(6);
    double alpha = used ? 0.14 : (z.state == 1 ? 0.20 : 0.34);
-   Box(t1, z.top, t2, z.bottom, Blend(base, alpha), true);
+   Fill(t1, z.top, t2, z.bottom, base, alpha);
    if(!used && (cat == 4 || cat == 5))
    {
       double ce = (z.top + z.bottom) / 2.0;
@@ -1601,7 +1681,7 @@ void DrawFib()
       double p1 = (dir == 1) ? top - 0.62 * R : bot + 0.62 * R;
       double p2 = (dir == 1) ? top - 0.79 * R : bot + 0.79 * R;
       double p3 = (dir == 1) ? top - 0.705 * R : bot + 0.705 * R;
-      Box(t1, p1, t2, p2, Blend(InpFibColor, 0.16), true);
+      Fill(t1, p1, t2, p2, InpFibColor, 0.16);
       TL(t1, p3, t2, p3, InpFibColor, STYLE_DOT, 1);
       Txt(t2, p1, (dir == 1 ? "BUY OTE 0.62-0.79" : "SELL OTE 0.62-0.79"), InpFibColor, 7, dir == 1 ? ANCHOR_RIGHT_LOWER : ANCHOR_RIGHT_UPPER);
    }
@@ -1621,7 +1701,8 @@ void DrawSessions()
          if(cur >= 0 && sb >= 0)
          {
             int eb = b - 1;
-            Box(g_t[sb], hi, g_t[eb] + PeriodSeconds() - 1, lo, Blend(g_sessClr[cur], InpSessFill ? 0.13 : 0.8), InpSessFill);
+            if(InpSessFill) Fill(g_t[sb], hi, g_t[eb] + PeriodSeconds() - 1, lo, g_sessClr[cur], 0.10);
+            else            Box(g_t[sb], hi, g_t[eb] + PeriodSeconds() - 1, lo, g_sessClr[cur], false, STYLE_DOT);
             Txt(g_t[sb], hi, g_sessName[cur] + "  " + SessHours(cur), g_sessClr[cur], 6, ANCHOR_LEFT_LOWER);
             if(cur == 0) TL(g_t[sb], (hi + lo) / 2.0, g_t[eb], (hi + lo) / 2.0, g_sessClr[cur], STYLE_DOT, 1);
          }
@@ -1698,8 +1779,8 @@ void DrawModel()
       datetime t1 = g_t[t.setup];
       datetime t2 = live ? FT(10) : g_t[IMax(t.rbar, t.setup + 1)];
       color cTP = InpBullColor, cSL = InpBearColor;
-      Box(t1, t.entry, t2, t.tp, Blend(cTP, 0.22), t.state != 0);
-      Box(t1, t.entry, t2, t.sl, Blend(cSL, 0.22), t.state != 0);
+      if(t.state != 0) { Fill(t1, t.entry, t2, t.tp, cTP, 0.22); Fill(t1, t.entry, t2, t.sl, cSL, 0.22); }
+      else             { Box(t1, t.entry, t2, t.tp, cTP, false, STYLE_DOT); Box(t1, t.entry, t2, t.sl, cSL, false, STYLE_DOT); }
       TL(t1, t.entry, t2, t.entry, clrSilver, STYLE_SOLID, 1);
       string res;
       switch(t.state)
@@ -1719,7 +1800,7 @@ void DrawModel()
       Txt(t2, t.sl, "SL " + Px(t.sl), cSL, 6, ANCHOR_LEFT);
       Txt(t2, t.tp, "TP 1:" + DoubleToString(InpRR, 1) + " " + Px(t.tp), cTP, 6, ANCHOR_LEFT);
       Txt(g_t[t.ext], t.extP, t.grab ? "LIQ GRAB" : "FAILED SWING", lc, 6, t.dir == 1 ? ANCHOR_UPPER : ANCHOR_LOWER);
-      Box(g_t[t.fvgBar], t.fvgTop, g_t[t.setup], t.fvgBot, Blend(t.dir == 1 ? InpFVGBull : InpFVGBear, 0.35), true);
+      Fill(g_t[t.fvgBar], t.fvgTop, g_t[t.setup], t.fvgBot, t.dir == 1 ? InpFVGBull : InpFVGBear, 0.35);
    }
 }
 
@@ -1727,6 +1808,7 @@ void DrawAll()
 {
    ObjectsDeleteAll(0, PFX + "o");
    g_obj = 0;
+   g_rn = 0;
    if(g_total < 10) return;
    DrawSessions();
    DrawFib();
@@ -1743,6 +1825,12 @@ void DrawAll()
    DrawPatterns();
    DrawSMT();
    DrawModel();
+   Render();
+   // keep buttons and panel above the freshly drawn chart objects
+   ObjectsDeleteAll(0, PFX + "D_");
+   g_prevRows = 0;
+   ObjectsDeleteAll(0, PFX + "B_");
+   DrawButtons();
 }
 
 //==================================================================
@@ -1994,6 +2082,7 @@ void DrawDashboard(double px)
    }
 
    int rh = InpFontSize + 7, W = 370, x = InpBtnX, y = InpBtnY + BtnRows() * 20 + 6;
+   if(InpPanelRight) { x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10; y = InpPanelY; }
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -2157,12 +2246,20 @@ int OnInit()
 
 void OnDeinit(const int reason)
 {
+   if(g_cvOk) g_cv.Destroy();
    ObjectsDeleteAll(0, PFX);
    ChartRedraw();
 }
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
+   if(id == CHARTEVENT_CHART_CHANGE && g_total > 10)
+   {
+      Render();
+      DrawDashboard(g_c[g_total - 1]);
+      ChartRedraw();
+      return;
+   }
    if(id != CHARTEVENT_OBJECT_CLICK) return;
    string bp = PFX + "B_";
    if(StringFind(sparam, bp) != 0) return;
@@ -2216,6 +2313,7 @@ int OnCalculate(const int rates_total,
       g_h[rates_total - 1] = high[rates_total - 1];
       g_l[rates_total - 1] = low[rates_total - 1];
    }
+   if(GetTickCount64() - g_lastRender > 300) Render();
    DrawButtons();
    DrawDashboard(close[rates_total - 1]);
    ChartRedraw();

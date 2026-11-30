@@ -7,6 +7,7 @@
 | `Experts/OANDA_OrderBook_Feeder.mq5` | Optional EA that downloads OANDA's real order book for the indicator |
 | `Indicators/SmartMoney_Whale_Detector.mq5` | Finds big players: whale bubbles, VSA, Wyckoff spring/upthrust, CVD divergence, VWAP/AVWAP, naked POC, OBV/A-D/CMF/SMI, COT, retail sentiment, Whale Score |
 | `Experts/SmartMoney_Data_Feeder.mq5` | Optional EA: CFTC COT report (free) + Myfxbook retail sentiment (free account) |
+| `docs/research_pending_orders.md` | All methods to find pending orders, buyer/seller counts and whales, and which tool implements each |
 | `docs/API_SETUP_GUIDE.md` | **Start here for live data:** which API, where to get it, what to whitelist, what to attach |
 | `docs/research_smc_ict.md` | Research rulebook: structure, POIs, liquidity, time, ICT models, chart patterns, sources |
 | `docs/research_orderflow.md` | Research: order book, DOM, volume profile, which data exists for MT5, server question |

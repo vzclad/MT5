@@ -110,9 +110,11 @@ input string InpMyfxSymbol    = "";    // Myfxbook symbol (empty = auto, e.g. XA
 input string InpOandaInst     = "";    // OANDA instrument (empty = auto, e.g. XAU_USD)
 
 input group "=== Panel ==="
-input int    InpBtnX          = 900;   // Buttons X
-input int    InpBtnY          = 64;    // Buttons Y
+input int    InpBtnX          = 10;    // Buttons X
+input int    InpBtnY          = 20;    // Buttons Y
 input int    InpFontSize      = 8;     // Panel font size
+input bool   InpPanelRight    = true;  // Panel on the right side of the chart
+input int    InpPanelY        = 20;    // Panel Y (when on the right)
 
 input group "=== Alerts ==="
 input bool   InpAlertPopup    = true;  // Popup
@@ -187,6 +189,7 @@ int      g_trHas = 0; double g_trH = 0, g_trL = 0; int g_trB = 0; string g_trPha
 // external
 bool     g_cotOk = false; double g_cotNet = 0, g_cotChg = 0, g_cotIdx = 0; string g_cotDate = ""; bool g_cotInv = false; string g_cotCode = "";
 bool     g_mfOk = false;  double g_mfLong = 0, g_mfShort = 0, g_mfAvgL = 0, g_mfAvgS = 0; datetime g_mfTime = 0;
+double   g_mfPosL = 0, g_mfPosS = 0, g_mfVolL = 0, g_mfVolS = 0;
 bool     g_pbOk = false;  double g_pbLong = 0, g_pbShort = 0, g_pbLongAbove = 0, g_pbShortBelow = 0; datetime g_pbTime = 0;
 
 int      st_s[NK], st_f[NK];
@@ -407,13 +410,16 @@ void ComputeVWAP(int from)
    for(int i = from; i < g_total; i++)
    {
       long k = ResetKey(g_t[i]);
-      if(k != key) { key = k; sv = 0; spv = 0; spv2 = 0; }
+      bool newSess = (k != key);
+      if(newSess) { key = k; sv = 0; spv = 0; spv2 = 0; }
       double tp = (g_h[i] + g_l[i] + g_c[i]) / 3.0;
       double w  = MathMax(1.0, (double)g_v[i]);
       sv += w; spv += w * tp; spv2 += w * tp * tp;
       double vw = spv / sv;
       double sd = MathSqrt(MathMax(0.0, spv2 / sv - vw * vw));
       BufVW[i] = vw; BufU1[i] = vw + sd; BufD1[i] = vw - sd; BufU2[i] = vw + 2 * sd; BufD2[i] = vw - 2 * sd;
+      if(newSess && i > from)   // gap between sessions instead of a vertical jump
+      { BufVW[i] = EMPTY_VALUE; BufU1[i] = EMPTY_VALUE; BufD1[i] = EMPTY_VALUE; BufU2[i] = EMPTY_VALUE; BufD2[i] = EMPTY_VALUE; }
    }
 }
 
@@ -577,6 +583,10 @@ void LoadMyfx()
    g_mfShort = FileReadNumber(h);
    g_mfAvgL  = FileReadNumber(h);
    g_mfAvgS  = FileReadNumber(h);
+   g_mfPosL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfPosS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfVolL  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
+   g_mfVolS  = FileIsLineEnding(h) ? 0 : FileReadNumber(h);
    FileClose(h);
    g_mfOk = (g_mfLong + g_mfShort > 0);
 }
@@ -873,6 +883,11 @@ void DrawAll()
    }
    if(g_on[T_AVM] && BufAM[lb] != EMPTY_VALUE) Txt(FT(1), BufAM[lb], "AVWAP (manual)", clrAqua, 7, ANCHOR_LEFT);
    if(g_on[T_VWAP] && BufVW[lb] != EMPTY_VALUE) Txt(FT(1), BufVW[lb], "VWAP", clrGold, 7, ANCHOR_LEFT);
+   // keep buttons and panel above the freshly drawn chart objects
+   ObjectsDeleteAll(0, PFX + "D_");
+   g_prevRows = 0;
+   ObjectsDeleteAll(0, PFX + "B_");
+   DrawButtons();
 }
 
 //==================================================================
@@ -1038,6 +1053,8 @@ void DrawPanel(double px)
              g_mfLong >= 60 ? InpBearColor : (g_mfShort >= 60 ? InpBullColor : txt), 0);
    }
    else AddRow("Retail (Myfxbook)", "run SmartMoney_Data_Feeder EA", clrDimGray, 0);
+   if(g_mfOk && g_mfPosL + g_mfPosS > 0)
+      AddRow("Retail traders", StringFormat("%.0f buyers / %.0f sellers  (%.0f / %.0f lots)", g_mfPosL, g_mfPosS, g_mfVolL, g_mfVolS), txt, 0);
    if(g_pbOk)
    {
       double tot = g_pbLong + g_pbShort;
@@ -1055,6 +1072,7 @@ void DrawPanel(double px)
    v = StatStr(st_s[8] + st_s[9], st_f[8] + st_f[9], cc); AddRow("CVD divergence", v, cc, 0);
 
    int rh = InpFontSize + 7, W = 400, x = InpBtnX, y = InpBtnY + 2 * 20 + 6;
+   if(InpPanelRight) { x = (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10; y = InpPanelY; }
    string bg = PFX + "D_bg";
    if(ObjectFind(0, bg) < 0)
    {
@@ -1134,6 +1152,7 @@ void OnTimer()
 
 void OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
 {
+   if(id == CHARTEVENT_CHART_CHANGE && g_total > 50) { DrawPanel(g_c[g_total - 1]); ChartRedraw(); return; }
    if(id == CHARTEVENT_CLICK && g_armed && GetTickCount64() - g_armTick > 400)
    {
       int sub; datetime t; double p;

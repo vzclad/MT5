@@ -16,7 +16,7 @@
 //|  Never share .set files that contain your password.              |
 //+------------------------------------------------------------------+
 #property copyright "vzclad"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Feeds CFTC COT and Myfxbook sentiment to SmartMoney_Whale_Detector"
 
 input group "=== COT (CFTC, free) ==="
@@ -213,7 +213,8 @@ void FetchMyfx()
             FileWrite(h, IntegerToString(now),
                       JVal(js, "longPercentage", ob, cb), JVal(js, "shortPercentage", ob, cb),
                       JVal(js, "avgLongPrice", ob, cb),   JVal(js, "avgShortPrice", ob, cb),
-                      JVal(js, "longPositions", ob, cb),  JVal(js, "shortPositions", ob, cb));
+                      JVal(js, "longPositions", ob, cb),  JVal(js, "shortPositions", ob, cb),
+                      JVal(js, "longVolume", ob, cb),     JVal(js, "shortVolume", ob, cb));
             FileClose(h);
             saved++;
          }
