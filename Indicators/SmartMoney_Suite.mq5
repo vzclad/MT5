@@ -16,8 +16,8 @@
 #property version     "1.00"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
-#property indicator_buffers 22
-#property indicator_plots   22
+#property indicator_buffers 23
+#property indicator_plots   23
 
 // SMC engine (0-2)
 #property indicator_label1  "ICT Model Buy"
@@ -93,6 +93,8 @@
 #property indicator_type21 DRAW_NONE
 #property indicator_label22 "RISK"
 #property indicator_type22 DRAW_NONE
+#property indicator_label23 "PROVEN vote"
+#property indicator_type23 DRAW_NONE
 
 #include <Canvas\Canvas.mqh>
 
@@ -108,6 +110,8 @@
 #define HAS_RK
 #define RK_BUF0 21
 #define HAS_RK_STATUS
+#define HAS_PV
+#define PV_BUF0 22
 #define HAS_AI2
 
 input group "=== SUITE (overall signal) ==="
@@ -8055,6 +8059,765 @@ int RK_OnCalculate(const int rates_total,
    RK_g_buf[rates_total - 1] = (RK_g_lots > 0) ? RK_g_lots : EMPTY_VALUE;
    RK_DrawButtons();
    RK_DrawPanel(close[rates_total - 1]);
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+
+
+
+//==================================================================
+// ENGINE PV  (generated from Indicators/Proven_Edges.mq5)
+//==================================================================
+
+//+------------------------------------------------------------------+
+//|                                                 Proven_Edges.mq5 |
+//|   "PROVEN" - only methods with PEER-REVIEWED evidence for        |
+//|   futures, FX and commodities (evidence grade on every row)      |
+//|                                                                  |
+//|   TSMOM      : time-series momentum 1/3/6/12 months, sign vote + |
+//|                volatility-scaled signal (Moskowitz, Ooi &        |
+//|                Pedersen 2012, Journal of Financial Economics)    |
+//|   SMA200     : price vs 200-day average + 50/200 regime (Faber   |
+//|                2007; Hurst, Ooi & Pedersen 2017)                 |
+//|   DONCHIAN   : 20 / 55-day channels + Turtle 55/20 state         |
+//|                (Szakmary, Shen & Sharma 2010)                    |
+//|   CARRY      : broker swap long vs short = interest differential |
+//|                (Menkhoff et al. 2012; Lustig & Verdelhan 2007)   |
+//|   VOL REGIME : ATR20 / ATR252 + percentile -> size scaling       |
+//|                (Moreira & Muir 2017, Journal of Finance)         |
+//|   WEAK (info only): short-term reversal, 52-week-high proximity  |
+//|   Panel + one PROVEN vote (+1 / -1 / 0).                         |
+//+------------------------------------------------------------------+
+
+//==================================================================
+// INPUTS
+//==================================================================
+input group "[PV] === Trend ==="
+input int    PV_InpSMASlow       = 200;    // Slow moving average (days)
+input int    PV_InpSMAFast       = 50;     // Fast moving average (days)
+input int    PV_InpDonchFast     = 20;     // Donchian fast channel / Turtle exit (days)
+input int    PV_InpDonchSlow     = 55;     // Donchian slow channel / Turtle entry (days)
+input int    PV_InpVolDays       = 60;     // Daily volatility window for TSMOM scaling (days)
+
+input group "[PV] === Volatility regime ==="
+input int    PV_InpATRFast       = 20;     // ATR short (days)
+input int    PV_InpATRSlow       = 252;    // ATR long + percentile window (days)
+input double PV_InpHighVolPct    = 80.0;   // Percentile at / above which volatility is HIGH
+
+input group "[PV] === Panel ==="
+input int    PV_InpBtnX          = 10;     // Buttons X (left layout)
+input int    PV_InpBtnY          = 20;     // Buttons Y (left layout)
+input int    PV_InpFontSize      = 8;      // Panel font size
+input bool   PV_InpPanelRight    = true;   // Panel on the right side of the chart
+input int    PV_InpPanelY        = 20;     // Panel Y (right side)
+input int    PV_InpPanelW        = 340;    // Panel + buttons width (right side)
+input int    PV_InpBtnCols       = 3;      // Button columns above the panel
+
+input group "[PV] === Colors ==="
+input color  PV_InpBullColor     = C'38,166,154';
+input color  PV_InpBearColor     = C'239,83,80';
+input color  PV_InpSMAColor      = clrDodgerBlue;
+input color  PV_InpDonchColor    = clrDarkOrange;
+
+//==================================================================
+// CONSTANTS / GLOBALS
+//==================================================================
+#define PV_PFX     "PROVEN_"
+#define PV_NB      6
+#define PV_NH      4
+#define PV_T_TSM   0
+#define PV_T_SMA   1
+#define PV_T_DON   2
+#define PV_T_CARRY 3
+#define PV_T_VOL   4
+#define PV_T_PANEL 5
+
+string PV_g_btnTxt[PV_NB] = {"TSMOM","SMA200 / 50-200","DONCHIAN 20/55","CARRY","VOL REGIME","PANEL"};
+string PV_g_btnTip[PV_NB] = {
+ "Time-series momentum (Moskowitz, Ooi & Pedersen 2012, Journal of Financial Economics): sign of the 1, 3, 6 and 12-month return, each horizon votes; plus the volatility-scaled signal.",
+ "200-day moving average trend filter (Faber 2007) and 50/200-day regime; a century of trend-following evidence (Hurst, Ooi & Pedersen 2017). Draws the D1 SMA200 / SMA50.",
+ "Donchian / Turtle breakout: 20 and 55-day high / low channels (Szakmary, Shen & Sharma 2010: channel rules profitable in commodity futures). Draws the D1 channels.",
+ "Carry (Menkhoff, Sarno, Schmeling & Schrimpf 2012; Lustig & Verdelhan 2007; Koijen et al. 2018): the side with the higher swap earns the interest differential. Votes only when one side is positive.",
+ "Volatility regime (Moreira & Muir 2017, volatility-managed portfolios): ATR20 vs ATR252 and its percentile. High volatility = reduce size; scales the confidence.",
+ "Show / hide the PROVEN panel."};
+bool   PV_g_on[PV_NB];
+
+
+bool PV_On(int t)       { return PV_g_on[t] && (t == PV_T_PANEL || Hub_Visible(11)); }
+bool PV_BtnShown(int i) { int a = Hub_Active(); return a < 0 || a == 11; }
+
+double   PV_g_buf[];
+double   PV_g_c[];
+datetime PV_g_t[];
+int      PV_g_total = 0;
+datetime PV_g_lastBar = 0;
+datetime PV_g_lastTry = 0;
+int      PV_g_obj = 0, PV_g_prevRows = 0;
+
+// D1 readings
+bool     PV_g_dOk = false;
+int      PV_g_dBars = 0;
+double   PV_g_px = 0;
+// 1. time-series momentum
+int      PV_g_tsH[PV_NH] = {21, 63, 126, 252};
+double   PV_g_tsRet[PV_NH];
+double   PV_g_tsVS[PV_NH];
+int      PV_g_tsSgn[PV_NH];
+bool     PV_g_tsOk[PV_NH];
+double   PV_g_tsScore = 0, PV_g_tsVSAvg = 0, PV_g_dStd = 0;
+int      PV_g_tsmom = 0, PV_g_tsUp = 0, PV_g_tsN = 0;
+// 2. 200-day filter
+double   PV_g_sma200 = 0, PV_g_sma50 = 0;
+int      PV_g_smaSig = 0, PV_g_regime = 0;
+// 3. Donchian / Turtle
+double   PV_g_d20H = 0, PV_g_d20L = 0, PV_g_d55H = 0, PV_g_d55L = 0, PV_g_pos20 = 0, PV_g_pos55 = 0;
+int      PV_g_don20 = 0, PV_g_don55 = 0, PV_g_turtle = 0;
+datetime PV_g_turtleT = 0;
+// 4. carry
+double   PV_g_swL = 0, PV_g_swS = 0;
+int      PV_g_carrySide = 0, PV_g_carry = 0;
+string   PV_g_swMode = "";
+// 5. volatility regime
+double   PV_g_atrF = 0, PV_g_atrS = 0, PV_g_atrRatio = 0, PV_g_volPct = 0, PV_g_sizeMult = 1.0, PV_g_volFactor = 1.0;
+int      PV_g_volDays = 0;
+bool     PV_g_volOk = false, PV_g_highVol = false;
+// 6. weak evidence (info only)
+double   PV_g_hi52 = 0, PV_g_ret5 = 0;
+// vote
+int      PV_g_vote = 0, PV_g_net = 0, PV_g_comp = 0;
+double   PV_g_conf = 0;
+string   PV_g_voteWhy = "";
+
+string PV_g_dk[]; string PV_g_dv[]; color PV_g_dc[]; int PV_g_dt[]; int PV_g_dn = 0;
+string PV_g_arUp = "", PV_g_arDn = "";
+
+//==================================================================
+// HELPERS
+//==================================================================
+int    PV_IMax(int a, int b) { return a > b ? a : b; }
+int    PV_IMin(int a, int b) { return a < b ? a : b; }
+int    PV_Sgn(double x)      { return x > 0 ? 1 : (x < 0 ? -1 : 0); }
+double PV_ClampD(double x, double lo, double hi) { return x < lo ? lo : (x > hi ? hi : x); }
+string PV_Px(double p)       { return DoubleToString(p, _Digits); }
+datetime PV_FT(int bars)     { return PV_g_t[PV_g_total - 1] + (datetime)(PeriodSeconds() * bars); }
+string PV_NewName()          { PV_g_obj++; return PV_PFX + "o" + IntegerToString(PV_g_obj); }
+string PV_Arrow(int d)       { return d > 0 ? PV_g_arUp : (d < 0 ? PV_g_arDn : "-"); }
+string PV_DirStr(int d)      { return d > 0 ? "BULLISH " + PV_g_arUp : (d < 0 ? "BEARISH " + PV_g_arDn : "NEUTRAL"); }
+string PV_DirShort(int d)    { return d > 0 ? "UP " + PV_g_arUp : (d < 0 ? "DOWN " + PV_g_arDn : "FLAT"); }
+color  PV_DirClr(int d)      { return d > 0 ? PV_InpBullColor : (d < 0 ? PV_InpBearColor : clrSilver); }
+color  PV_GradeClr(string g) { return g == "STRONG" ? clrMediumSeaGreen : (g == "MODERATE" ? clrGoldenrod : clrGray); }
+string PV_SgnStr(int v)      { return v > 0 ? "+" + IntegerToString(v) : IntegerToString(v); }
+
+void PV_HL(datetime t1, datetime t2, double p, color c, ENUM_LINE_STYLE st, int w)
+{
+   string n = PV_NewName();
+   if(!ObjectCreate(0, n, OBJ_TREND, 0, t1, p, t2, p)) return;
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void PV_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   string n = PV_NewName();
+   if(!ObjectCreate(0, n, OBJ_TEXT, 0, t, p)) return;
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+//==================================================================
+// COMPUTE (all on D1 data, whatever the chart timeframe)
+//==================================================================
+double PV_EMA(const double &a[], int from, int to, int len)
+{
+   double k = 2.0 / (len + 1), e = a[from];
+   for(int i = from + 1; i <= to; i++) e = a[i] * k + e * (1 - k);
+   return e;
+}
+
+// mean of a[to-len+1 .. to]
+double PV_AvgTo(const double &a[], int to, int len)
+{
+   if(len <= 0 || to - len + 1 < 0) return 0.0;
+   double s = 0;
+   for(int i = to - len + 1; i <= to; i++) s += a[i];
+   return s / len;
+}
+
+// mean close of d[to-len+1 .. to]
+double PV_AvgClose(const MqlRates &d[], int to, int len)
+{
+   if(len <= 0 || to - len + 1 < 0) return 0.0;
+   double s = 0;
+   for(int i = to - len + 1; i <= to; i++) s += d[i].close;
+   return s / len;
+}
+
+// high / low of the 'len' completed days before the current D1 bar
+void PV_ChannelHL(const MqlRates &d[], int n, int len, double &hi, double &lo)
+{
+   hi = 0; lo = 0;
+   if(len < 1 || n - 1 - len < 0) return;
+   hi = -DBL_MAX; lo = DBL_MAX;
+   for(int i = n - 1 - len; i < n - 1; i++) { hi = MathMax(hi, d[i].high); lo = MathMin(lo, d[i].low); }
+}
+
+// Turtle system 2: long on a close above the slow-channel high, exit on a close below the fast-channel low (mirror for short)
+int PV_TurtleState(const MqlRates &d[], int n, datetime &since)
+{
+   int st = 0;
+   since = 0;
+   int slow = PV_IMax(2, PV_InpDonchSlow), fast = PV_IMax(2, PV_InpDonchFast);
+   for(int i = slow; i < n; i++)
+   {
+      double hS = -DBL_MAX, lS = DBL_MAX, hF = -DBL_MAX, lF = DBL_MAX;
+      for(int k = i - slow; k < i; k++) { hS = MathMax(hS, d[k].high); lS = MathMin(lS, d[k].low); }
+      for(int k = PV_IMax(0, i - fast); k < i; k++) { hF = MathMax(hF, d[k].high); lF = MathMin(lF, d[k].low); }
+      double c = d[i].close;
+      if(st != 1 && c > hS)       { st = 1;  since = d[i].time; }
+      else if(st != -1 && c < lS) { st = -1; since = d[i].time; }
+      else if(st == 1 && c < lF)  { st = 0;  since = d[i].time; }
+      else if(st == -1 && c > hF) { st = 0;  since = d[i].time; }
+   }
+   return st;
+}
+
+void PV_ComputeDaily()
+{
+   PV_g_dOk = false;
+   MqlRates d[];
+   int need = PV_IMax(520, PV_InpATRSlow + PV_InpATRFast + 60);
+   need = PV_IMax(need, PV_InpSMASlow + 60);
+   int n = CopyRates(_Symbol, PERIOD_D1, 0, need, d);
+   PV_g_dBars = n;
+   if(n < 60) return;
+   int last = n - 2;                       // last completed day
+   PV_g_px = d[n - 1].close;
+
+   // daily volatility of returns (completed days) for the volatility-scaled signal
+   int vd = PV_IMin(PV_IMax(10, PV_InpVolDays), last);
+   double s = 0, s2 = 0;
+   int cnt = 0;
+   for(int i = last - vd + 1; i <= last; i++)
+   {
+      if(i < 1) continue;
+      if(d[i - 1].close <= 0) continue;
+      double r = d[i].close / d[i - 1].close - 1.0;
+      s += r; s2 += r * r; cnt++;
+   }
+   PV_g_dStd = 0;
+   if(cnt > 2)
+   {
+      double m = s / cnt;
+      double var = (s2 - cnt * m * m) / (cnt - 1);
+      PV_g_dStd = (var > 0) ? MathSqrt(var) : 0.0;
+   }
+
+   // 1. time-series momentum: each horizon votes sign(return)
+   int sum = 0;
+   double vsum = 0;
+   PV_g_tsN = 0; PV_g_tsUp = 0;
+   for(int k = 0; k < PV_NH; k++)
+   {
+      int h = PV_g_tsH[k];
+      PV_g_tsOk[k] = false; PV_g_tsRet[k] = 0; PV_g_tsVS[k] = 0; PV_g_tsSgn[k] = 0;
+      if(n - 1 - h < 0) continue;
+      if(d[n - 1 - h].close <= 0) continue;
+      PV_g_tsOk[k]  = true;
+      PV_g_tsRet[k] = PV_g_px / d[n - 1 - h].close - 1.0;
+      PV_g_tsSgn[k] = PV_Sgn(PV_g_tsRet[k]);
+      PV_g_tsVS[k]  = (PV_g_dStd > 0) ? PV_g_tsRet[k] / (PV_g_dStd * MathSqrt((double)h)) : 0.0;
+      sum += PV_g_tsSgn[k]; vsum += PV_g_tsVS[k]; PV_g_tsN++;
+      if(PV_g_tsSgn[k] > 0) PV_g_tsUp++;
+   }
+   PV_g_tsScore = (PV_g_tsN > 0) ? (double)sum / PV_g_tsN : 0.0;
+   PV_g_tsVSAvg = (PV_g_tsN > 0) ? vsum / PV_g_tsN : 0.0;
+   PV_g_tsmom   = PV_Sgn(PV_g_tsScore);
+
+   // 2. 200-day trend filter + 50/200 regime
+   PV_g_sma200 = (n >= PV_InpSMASlow) ? PV_AvgClose(d, n - 1, PV_InpSMASlow) : 0.0;
+   PV_g_sma50  = (n >= PV_InpSMAFast) ? PV_AvgClose(d, n - 1, PV_InpSMAFast) : 0.0;
+   PV_g_smaSig = 0; PV_g_regime = 0;
+   if(PV_g_sma200 > 0) PV_g_smaSig = (PV_g_px > PV_g_sma200) ? 1 : -1;
+   if(PV_g_sma200 > 0 && PV_g_sma50 > 0) PV_g_regime = (PV_g_sma50 > PV_g_sma200) ? 1 : -1;
+
+   // 3. Donchian channels (previous completed days) + Turtle 55/20 state
+   PV_ChannelHL(d, n, PV_InpDonchFast, PV_g_d20H, PV_g_d20L);
+   PV_ChannelHL(d, n, PV_InpDonchSlow, PV_g_d55H, PV_g_d55L);
+   PV_g_don20 = 0; PV_g_don55 = 0; PV_g_pos20 = 50; PV_g_pos55 = 50;
+   if(PV_g_d20H > 0)
+   {
+      PV_g_don20 = (PV_g_px > PV_g_d20H) ? 1 : (PV_g_px < PV_g_d20L ? -1 : 0);
+      if(PV_g_d20H > PV_g_d20L) PV_g_pos20 = 100.0 * (PV_g_px - PV_g_d20L) / (PV_g_d20H - PV_g_d20L);
+   }
+   if(PV_g_d55H > 0)
+   {
+      PV_g_don55 = (PV_g_px > PV_g_d55H) ? 1 : (PV_g_px < PV_g_d55L ? -1 : 0);
+      if(PV_g_d55H > PV_g_d55L) PV_g_pos55 = 100.0 * (PV_g_px - PV_g_d55L) / (PV_g_d55H - PV_g_d55L);
+   }
+   PV_g_turtle = PV_TurtleState(d, n, PV_g_turtleT);
+
+   // 5. volatility regime: ATR(fast) vs ATR(slow) of completed days + percentile of ATR(fast)
+   double tr[];
+   ArrayResize(tr, n);
+   tr[0] = d[0].high - d[0].low;
+   for(int i = 1; i < n; i++) tr[i] = MathMax(d[i].high, d[i - 1].close) - MathMin(d[i].low, d[i - 1].close);
+   int fa = PV_IMax(2, PV_InpATRFast);
+   int sl = PV_IMin(PV_IMax(fa + 1, PV_InpATRSlow), last);
+   PV_g_atrF = 0; PV_g_atrS = 0; PV_g_atrRatio = 0; PV_g_volPct = 0; PV_g_volDays = 0;
+   PV_g_highVol = false; PV_g_sizeMult = 1.0; PV_g_volFactor = 1.0;
+   PV_g_volOk = (last - fa + 1 >= 1 && sl > fa);
+   if(PV_g_volOk)
+   {
+      PV_g_atrF = PV_AvgTo(tr, last, fa);
+      PV_g_atrS = PV_AvgTo(tr, last, sl);
+      PV_g_atrRatio = (PV_g_atrS > 0) ? PV_g_atrF / PV_g_atrS : 0.0;
+      int below = 0, tot = 0;
+      for(int j = last - sl + 1; j <= last; j++)
+      {
+         if(j - fa + 1 < 1) continue;
+         tot++;
+         if(PV_AvgTo(tr, j, fa) <= PV_g_atrF) below++;
+      }
+      PV_g_volDays = tot;
+      PV_g_volPct  = (tot > 0) ? 100.0 * below / tot : 0.0;
+      PV_g_highVol = (PV_g_volPct >= PV_InpHighVolPct);
+      // volatility-managed weight ~ 1 / variance, relative to the long-run level
+      PV_g_sizeMult  = (PV_g_atrF > 0) ? PV_ClampD(MathPow(PV_g_atrS / PV_g_atrF, 2.0), 0.25, 2.0) : 1.0;
+      PV_g_volFactor = PV_ClampD(PV_g_sizeMult, 0.25, 1.0);
+   }
+
+   // 6. weak evidence (info only): 52-week-high proximity, 5-day reversal
+   PV_g_hi52 = 0;
+   for(int i = PV_IMax(0, n - 252); i < n; i++) PV_g_hi52 = MathMax(PV_g_hi52, d[i].high);
+   PV_g_ret5 = 0;
+   if(d[n - 6].close > 0) PV_g_ret5 = PV_g_px / d[n - 6].close - 1.0;
+   PV_g_dOk = true;
+}
+
+// 4. carry: the side with the higher swap is the carry side; it votes only when that swap is positive
+void PV_ComputeCarry()
+{
+   PV_g_swL = SymbolInfoDouble(_Symbol, SYMBOL_SWAP_LONG);
+   PV_g_swS = SymbolInfoDouble(_Symbol, SYMBOL_SWAP_SHORT);
+   ENUM_SYMBOL_SWAP_MODE m = (ENUM_SYMBOL_SWAP_MODE)SymbolInfoInteger(_Symbol, SYMBOL_SWAP_MODE);
+   PV_g_swMode = EnumToString(m);
+   StringReplace(PV_g_swMode, "SYMBOL_SWAP_MODE_", "");
+   StringToLower(PV_g_swMode);
+   PV_g_carrySide = 0; PV_g_carry = 0;
+   if(m == SYMBOL_SWAP_MODE_DISABLED) return;
+   if(PV_g_swL > PV_g_swS) PV_g_carrySide = 1;
+   if(PV_g_swS > PV_g_swL) PV_g_carrySide = -1;
+   if(PV_g_carrySide > 0 && PV_g_swL > 0) PV_g_carry = 1;
+   if(PV_g_carrySide < 0 && PV_g_swS > 0) PV_g_carry = -1;
+}
+
+void PV_ComputeVote()
+{
+   PV_g_net = 0; PV_g_comp = 0; PV_g_conf = 0;
+   PV_g_voteWhy = "";
+   if(!PV_g_dOk) { PV_g_vote = 0; PV_g_voteWhy = "loading D1 history"; return; }
+   PV_g_net += PV_g_tsmom; PV_g_comp++;
+   PV_g_voteWhy += "TSMOM " + PV_SgnStr(PV_g_tsmom) + " (" + IntegerToString(PV_g_tsUp) + "/" + IntegerToString(PV_g_tsN) + " up); ";
+   if(PV_g_sma200 > 0)
+   {
+      PV_g_net += PV_g_smaSig; PV_g_comp++;
+      PV_g_voteWhy += "SMA" + IntegerToString(PV_InpSMASlow) + " " + PV_SgnStr(PV_g_smaSig) + "; ";
+   }
+   PV_g_net += PV_g_turtle; PV_g_comp++;
+   PV_g_voteWhy += "Donchian" + IntegerToString(PV_InpDonchSlow) + " " + PV_SgnStr(PV_g_turtle) + "; ";
+   if(PV_g_carry != 0)
+   {
+      PV_g_net += PV_g_carry; PV_g_comp++;
+      PV_g_voteWhy += "carry " + PV_SgnStr(PV_g_carry) + "; ";
+   }
+   else PV_g_voteWhy += "carry n/a; ";
+   PV_g_vote = (PV_g_net >= 2) ? 1 : (PV_g_net <= -2 ? -1 : 0);
+   double agree = (PV_g_comp > 0) ? MathAbs((double)PV_g_net) / PV_g_comp : 0.0;
+   PV_g_conf = 100.0 * agree * PV_g_volFactor;
+   PV_g_voteWhy += "net " + PV_SgnStr(PV_g_net) + "/" + IntegerToString(PV_g_comp);
+   if(PV_g_highVol) PV_g_voteWhy += "; HIGH VOLATILITY - reduce size";
+}
+
+void PV_Compute()
+{
+   PV_ComputeDaily();
+   PV_ComputeCarry();
+   PV_ComputeVote();
+   if(PV_g_total > 0 && ArraySize(PV_g_buf) >= PV_g_total)
+   {
+      ArrayInitialize(PV_g_buf, EMPTY_VALUE);
+      PV_g_buf[PV_g_total - 1] = (double)PV_g_vote;
+   }
+}
+
+//==================================================================
+// DRAWING (D1 levels as horizontal lines on any timeframe)
+//==================================================================
+void PV_DrawAll()
+{
+   ObjectsDeleteAll(0, PV_PFX + "o");
+   PV_g_obj = 0;
+   if(PV_g_total >= 50 && PV_g_dOk)
+   {
+      datetime t1 = PV_g_t[PV_IMax(0, PV_g_total - 60)], t2 = PV_FT(8);
+      if(PV_On(PV_T_SMA))
+      {
+         if(PV_g_sma200 > 0)
+         {
+            PV_HL(t1, t2, PV_g_sma200, PV_InpSMAColor, STYLE_SOLID, 2);
+            PV_Txt(t2, PV_g_sma200, "D1 SMA" + IntegerToString(PV_InpSMASlow) + " " + PV_Px(PV_g_sma200), PV_InpSMAColor, 7, ANCHOR_RIGHT_LOWER);
+         }
+         if(PV_g_sma50 > 0)
+         {
+            PV_HL(t1, t2, PV_g_sma50, PV_InpSMAColor, STYLE_DASH, 1);
+            PV_Txt(t2, PV_g_sma50, "D1 SMA" + IntegerToString(PV_InpSMAFast) + " " + PV_Px(PV_g_sma50), PV_InpSMAColor, 7, ANCHOR_RIGHT_UPPER);
+         }
+      }
+      if(PV_On(PV_T_DON))
+      {
+         if(PV_g_d55H > 0)
+         {
+            PV_HL(t1, t2, PV_g_d55H, PV_InpDonchColor, STYLE_DASH, 2);
+            PV_HL(t1, t2, PV_g_d55L, PV_InpDonchColor, STYLE_DASH, 2);
+            PV_Txt(t2, PV_g_d55H, "DONCHIAN " + IntegerToString(PV_InpDonchSlow) + "D HIGH " + PV_Px(PV_g_d55H), PV_InpDonchColor, 7, ANCHOR_RIGHT_LOWER);
+            PV_Txt(t2, PV_g_d55L, "DONCHIAN " + IntegerToString(PV_InpDonchSlow) + "D LOW " + PV_Px(PV_g_d55L), PV_InpDonchColor, 7, ANCHOR_RIGHT_UPPER);
+         }
+         if(PV_g_d20H > 0)
+         {
+            PV_HL(t1, t2, PV_g_d20H, PV_InpDonchColor, STYLE_DOT, 1);
+            PV_HL(t1, t2, PV_g_d20L, PV_InpDonchColor, STYLE_DOT, 1);
+            PV_Txt(t1, PV_g_d20H, "DONCHIAN " + IntegerToString(PV_InpDonchFast) + "D HIGH " + PV_Px(PV_g_d20H), PV_InpDonchColor, 7, ANCHOR_LEFT_LOWER);
+            PV_Txt(t1, PV_g_d20L, "DONCHIAN " + IntegerToString(PV_InpDonchFast) + "D LOW " + PV_Px(PV_g_d20L), PV_InpDonchColor, 7, ANCHOR_LEFT_UPPER);
+         }
+      }
+   }
+   ObjectsDeleteAll(0, PV_PFX + "D_");
+   PV_g_prevRows = 0;
+   ObjectsDeleteAll(0, PV_PFX + "B_");
+   PV_DrawButtons();
+}
+
+//==================================================================
+// BUTTONS / PANEL
+//==================================================================
+string PV_GVName(int i) { return PV_PFX + IntegerToString(ChartID()) + "_" + IntegerToString(i); }
+void PV_LoadStates() { for(int i = 0; i < PV_NB; i++) { string n = PV_GVName(i); PV_g_on[i] = GlobalVariableCheck(n) ? (GlobalVariableGet(n) > 0.5) : true; } }
+void PV_SaveStates() { for(int i = 0; i < PV_NB; i++) GlobalVariableSet(PV_GVName(i), PV_g_on[i] ? 1.0 : 0.0); }
+int  PV_PanelX()     { return (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - PV_InpPanelW - 10; }
+
+void PV_DrawButtons()
+{
+   int h = 18, gap = 2;
+   int cols = PV_InpPanelRight ? PV_IMax(1, PV_InpBtnCols) : PV_NB;
+   int bw = PV_InpPanelRight ? (PV_InpPanelW - gap * (cols - 1)) / cols : 90;
+   int x0 = PV_InpPanelRight ? PV_PanelX() : PV_InpBtnX;
+   int y0 = PV_InpPanelRight ? PV_InpPanelY : PV_InpBtnY;
+   for(int i = 0; i < PV_NB; i++)
+   {
+      string n = PV_PFX + "B_" + IntegerToString(i);
+      if(!PV_BtnShown(i)) { ObjectDelete(0, n); continue; }
+      if(ObjectFind(0, n) < 0)
+      {
+         ObjectCreate(0, n, OBJ_BUTTON, 0, 0, 0);
+         ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+         ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+         ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+         ObjectSetString(0, n, OBJPROP_FONT, "Arial");
+         ObjectSetInteger(0, n, OBJPROP_FONTSIZE, 7);
+         ObjectSetInteger(0, n, OBJPROP_ZORDER, 100);
+      }
+      ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x0 + (i % cols) * (bw + gap));
+      ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y0 + (i / cols) * (h + gap));
+      ObjectSetInteger(0, n, OBJPROP_XSIZE, bw);
+      ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+      ObjectSetString(0, n, OBJPROP_TEXT, PV_g_btnTxt[i]);
+      ObjectSetString(0, n, OBJPROP_TOOLTIP, PV_g_btnTip[i]);
+      ObjectSetInteger(0, n, OBJPROP_BGCOLOR, PV_g_on[i] ? C'25,70,120' : C'45,45,55');
+      ObjectSetInteger(0, n, OBJPROP_COLOR, PV_g_on[i] ? clrWhite : C'140,140,150');
+      ObjectSetInteger(0, n, OBJPROP_STATE, false);
+   }
+}
+
+void PV_AddRow(string k, string v, color c, int t)
+{
+   ArrayResize(PV_g_dk, PV_g_dn + 1); ArrayResize(PV_g_dv, PV_g_dn + 1); ArrayResize(PV_g_dc, PV_g_dn + 1); ArrayResize(PV_g_dt, PV_g_dn + 1);
+   PV_g_dk[PV_g_dn] = k; PV_g_dv[PV_g_dn] = v; PV_g_dc[PV_g_dn] = c; PV_g_dt[PV_g_dn] = t; PV_g_dn++;
+}
+
+void PV_WrapRows(int maxc)
+{
+   if(maxc < 10) maxc = 10;
+   string k[]; string v[]; color c[]; int t[];
+   int n = 0;
+   for(int i = 0; i < PV_g_dn; i++)
+   {
+      string key = PV_g_dk[i], val = PV_g_dv[i];
+      while(true)
+      {
+         string part = val;
+         bool more = (PV_g_dt[i] == 0 && StringLen(val) > maxc);
+         if(more)
+         {
+            int cut = maxc;
+            for(int j = maxc; j > maxc / 2; j--) if(StringGetCharacter(val, j) == ' ') { cut = j; break; }
+            part = StringSubstr(val, 0, cut);
+            val  = StringSubstr(val, cut);
+            StringTrimLeft(val);
+         }
+         ArrayResize(k, n + 1); ArrayResize(v, n + 1); ArrayResize(c, n + 1); ArrayResize(t, n + 1);
+         k[n] = key; v[n] = part; c[n] = PV_g_dc[i]; t[n] = PV_g_dt[i]; n++;
+         key = "";
+         if(!more || StringLen(val) == 0) break;
+      }
+   }
+   ArrayResize(PV_g_dk, n); ArrayResize(PV_g_dv, n); ArrayResize(PV_g_dc, n); ArrayResize(PV_g_dt, n);
+   for(int i = 0; i < n; i++) { PV_g_dk[i] = k[i]; PV_g_dv[i] = v[i]; PV_g_dc[i] = c[i]; PV_g_dt[i] = t[i]; }
+   PV_g_dn = n;
+}
+
+void PV_Lbl(string n, int x, int y, string txt, color c, int sz)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+      ObjectSetString(0, n, OBJPROP_FONT, "Consolas");
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetString(0, n, OBJPROP_TEXT, txt == "" ? " " : txt);
+}
+
+string PV_ChanStr(int st, double pos)
+{
+   if(st > 0) return "BROKE UP " + PV_g_arUp;
+   if(st < 0) return "BROKE DOWN " + PV_g_arDn;
+   return StringFormat("inside, %.0f%% of range", pos);
+}
+
+string PV_TurtleStr()
+{
+   string s = PV_DirShort(PV_g_turtle);
+   if(PV_g_turtle > 0) s = "LONG " + PV_g_arUp;
+   if(PV_g_turtle < 0) s = "SHORT " + PV_g_arDn;
+   if(PV_g_turtleT > 0) s += " since " + TimeToString(PV_g_turtleT, TIME_DATE);
+   return s;
+}
+
+void PV_DrawPanel(double px)
+{
+   if(!PV_On(PV_T_PANEL) || PV_g_total < 50 || !PV_BtnShown(0))
+   {
+      ObjectsDeleteAll(0, PV_PFX + "D_");
+      PV_g_prevRows = 0;
+      return;
+   }
+   PV_g_dn = 0;
+   color txt = C'200,205,215', acc = clrGold, dim = C'120,125,140';
+   PV_AddRow("PROVEN EDGES - PEER-REVIEWED ONLY", "", acc, 1);
+   if(!PV_g_dOk)
+   {
+      PV_AddRow("D1 data", "loading D1 history...", clrSilver, 0);
+   }
+   else
+   {
+      PV_AddRow("PROVEN VOTE", PV_DirStr(PV_g_vote), PV_DirClr(PV_g_vote), 0);
+      PV_AddRow("Why", PV_g_voteWhy, txt, 0);
+      PV_AddRow("Confidence", StringFormat("%.0f%%  (agreement x vol %.2f)", PV_g_conf, PV_g_volFactor), txt, 0);
+
+      // one row per method: state | evidence grade | short source
+      PV_AddRow("METHOD   STATE | GRADE | SOURCE", "", acc, 2);
+      string cst = (PV_g_carry != 0) ? PV_DirShort(PV_g_carry) : "no vote";
+      string vst = PV_g_highVol ? "HIGH vol" : "normal";
+      PV_AddRow("TSMOM 1-12m", PV_DirShort(PV_g_tsmom) + " | STRONG | MOP 2012 JFE", PV_DirClr(PV_g_tsmom), 0);
+      PV_AddRow("SMA200 filter", PV_DirShort(PV_g_smaSig) + " | MODERATE | Faber 2007", PV_DirClr(PV_g_smaSig), 0);
+      PV_AddRow("Donchian 55/20", PV_DirShort(PV_g_turtle) + " | MODERATE | Szakmary 2010", PV_DirClr(PV_g_turtle), 0);
+      PV_AddRow("Carry (swap)", cst + " | STRONG | Menkhoff 2012", PV_DirClr(PV_g_carry), 0);
+      PV_AddRow("Vol regime", vst + " | MODERATE | Moreira 2017", PV_g_highVol ? clrOrangeRed : txt, 0);
+      PV_AddRow("Reversal / 52w", "info only | WEAK | stocks", dim, 0);
+
+      if(PV_g_on[PV_T_TSM])
+      {
+         PV_AddRow("TSMOM [STRONG] Moskowitz/Ooi/Pedersen 2012 JFE", "", PV_GradeClr("STRONG"), 2);
+         string rs = "", vs = "";
+         for(int k = 0; k < PV_NH; k++)
+         {
+            rs += PV_g_tsOk[k] ? StringFormat("%+.1f%% ", 100.0 * PV_g_tsRet[k]) : "n/a ";
+            vs += PV_g_tsOk[k] ? StringFormat("%+.2f ", PV_g_tsVS[k]) : "n/a ";
+         }
+         PV_AddRow("Ret 21/63/126/252", rs, PV_DirClr(PV_g_tsmom), 0);
+         PV_AddRow("Vol-scaled", vs + StringFormat("avg %+.2f", PV_g_tsVSAvg), PV_DirClr(PV_Sgn(PV_g_tsVSAvg)), 0);
+         PV_AddRow("TSMOM score", StringFormat("%+.2f (%d/%d up)  sd %.2f%%/day", PV_g_tsScore, PV_g_tsUp, PV_g_tsN, 100.0 * PV_g_dStd), PV_DirClr(PV_g_tsmom), 0);
+      }
+      if(PV_g_on[PV_T_SMA])
+      {
+         PV_AddRow("SMA200 [MODERATE] Faber 2007; Hurst+ 2017 JPM", "", PV_GradeClr("MODERATE"), 2);
+         if(PV_g_sma200 > 0)
+         {
+            string pos = (px > PV_g_sma200) ? "  ABOVE" : "  BELOW";
+            PV_AddRow("Price vs SMA" + IntegerToString(PV_InpSMASlow), PV_Px(PV_g_sma200) + StringFormat("  %+.2f%%", 100.0 * (px / PV_g_sma200 - 1.0)) + pos, PV_DirClr(px > PV_g_sma200 ? 1 : -1), 0);
+            string reg = (PV_g_regime > 0) ? "  golden (bull)" : "  death (bear)";
+            PV_AddRow("SMA" + IntegerToString(PV_InpSMAFast) + " / SMA" + IntegerToString(PV_InpSMASlow), PV_Px(PV_g_sma50) + " / " + PV_Px(PV_g_sma200) + reg, PV_DirClr(PV_g_regime), 0);
+         }
+         else PV_AddRow("SMA" + IntegerToString(PV_InpSMASlow), "needs " + IntegerToString(PV_InpSMASlow) + " D1 bars", dim, 0);
+      }
+      if(PV_g_on[PV_T_DON])
+      {
+         PV_AddRow("DONCHIAN [MODERATE] Szakmary+ 2010 JBF", "", PV_GradeClr("MODERATE"), 2);
+         PV_AddRow(IntegerToString(PV_InpDonchSlow) + "d channel", PV_Px(PV_g_d55L) + " - " + PV_Px(PV_g_d55H) + "  " + PV_ChanStr(PV_g_don55, PV_g_pos55), PV_DirClr(PV_g_don55), 0);
+         PV_AddRow(IntegerToString(PV_InpDonchFast) + "d channel", PV_Px(PV_g_d20L) + " - " + PV_Px(PV_g_d20H) + "  " + PV_ChanStr(PV_g_don20, PV_g_pos20), PV_DirClr(PV_g_don20), 0);
+         PV_AddRow("Turtle " + IntegerToString(PV_InpDonchSlow) + "/" + IntegerToString(PV_InpDonchFast), PV_TurtleStr(), PV_DirClr(PV_g_turtle), 0);
+      }
+      if(PV_g_on[PV_T_CARRY])
+      {
+         PV_AddRow("CARRY [STRONG] Menkhoff+ 2012 JF; L&V 2007", "", PV_GradeClr("STRONG"), 2);
+         PV_AddRow("Swap long / short", StringFormat("%+.2f / %+.2f  (%s)", PV_g_swL, PV_g_swS, PV_g_swMode), txt, 0);
+         string cs = "no carry side (swaps equal / disabled)";
+         if(PV_g_carrySide > 0) cs = (PV_g_carry > 0) ? "LONG earns carry" : "LONG less negative - no vote";
+         if(PV_g_carrySide < 0) cs = (PV_g_carry < 0) ? "SHORT earns carry" : "SHORT less negative - no vote";
+         PV_AddRow("Carry side", cs, PV_DirClr(PV_g_carry), 0);
+      }
+      if(PV_g_on[PV_T_VOL])
+      {
+         PV_AddRow("VOL REGIME [MODERATE] Moreira & Muir 2017 JF", "", PV_GradeClr("MODERATE"), 2);
+         if(PV_g_volOk)
+         {
+            PV_AddRow("ATR" + IntegerToString(PV_InpATRFast) + " / ATR" + IntegerToString(PV_InpATRSlow), PV_Px(PV_g_atrF) + " / " + PV_Px(PV_g_atrS) + StringFormat("  = %.2f", PV_g_atrRatio), txt, 0);
+            PV_AddRow("Percentile", StringFormat("%.0f%% of last %d days", PV_g_volPct, PV_g_volDays), PV_g_highVol ? clrOrangeRed : txt, 0);
+            PV_AddRow("Size multiplier", StringFormat("x%.2f  (1/variance, 0.25-2)", PV_g_sizeMult), txt, 0);
+            if(PV_g_highVol) PV_AddRow("Note", "HIGH VOLATILITY: reduce size", clrOrangeRed, 0);
+         }
+         else PV_AddRow("ATR", "not enough D1 history", dim, 0);
+      }
+      PV_AddRow("WEAK - info only, not in the vote", "", PV_GradeClr("WEAK"), 2);
+      if(PV_g_hi52 > 0) PV_AddRow("52-week high", StringFormat("%.1f%% below  (George-Hwang 2004, stocks)", 100.0 * (1.0 - px / PV_g_hi52)), dim, 0);
+      PV_AddRow("5-day reversal", StringFormat("%+.2f%% 5d  (Jegadeesh 1990, stocks; weak FX/gold)", 100.0 * PV_g_ret5), dim, 0);
+   }
+
+   int rows = PV_InpPanelRight ? (PV_NB + PV_IMax(1, PV_InpBtnCols) - 1) / PV_IMax(1, PV_InpBtnCols) : 1;
+   int rh = PV_InpFontSize + 7, W = PV_InpPanelRight ? PV_InpPanelW : 400;
+   int x = PV_InpPanelRight ? PV_PanelX() : PV_InpBtnX;
+   int y = (PV_InpPanelRight ? PV_InpPanelY : PV_InpBtnY) + rows * 20 + 4;
+   int vx = 122;
+   PV_WrapRows((int)((W - vx - 8) / (PV_InpFontSize * 0.75)));
+   string bg = PV_PFX + "D_bg";
+   if(ObjectFind(0, bg) < 0)
+   {
+      ObjectCreate(0, bg, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, bg, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, bg, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, bg, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, bg, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, bg, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, bg, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, bg, OBJPROP_XSIZE, W);
+   ObjectSetInteger(0, bg, OBJPROP_YSIZE, PV_g_dn * rh + 12);
+   ObjectSetInteger(0, bg, OBJPROP_BGCOLOR, C'16,20,28');
+   ObjectSetInteger(0, bg, OBJPROP_COLOR, C'70,80,100');
+   for(int i = 0; i < PV_g_dn; i++)
+   {
+      int yy = y + 6 + i * rh;
+      string kn = PV_PFX + "D_k" + IntegerToString(i), vn = PV_PFX + "D_v" + IntegerToString(i);
+      if(PV_g_dt[i] == 1)      { PV_Lbl(kn, x + 10, yy, PV_g_dk[i], PV_g_dc[i], PV_InpFontSize + 1); PV_Lbl(vn, x + 10, yy, " ", txt, PV_InpFontSize); }
+      else if(PV_g_dt[i] == 2) { PV_Lbl(kn, x + 8, yy + 2, "-- " + PV_g_dk[i] + " --", PV_g_dc[i], PV_InpFontSize); PV_Lbl(vn, x + 10, yy, " ", txt, PV_InpFontSize); }
+      else                  { PV_Lbl(kn, x + 10, yy, PV_g_dk[i], C'140,150,170', PV_InpFontSize); PV_Lbl(vn, x + vx, yy, PV_g_dv[i], PV_g_dc[i], PV_InpFontSize); }
+   }
+   for(int i = PV_g_dn; i < PV_g_prevRows; i++)
+   {
+      ObjectDelete(0, PV_PFX + "D_k" + IntegerToString(i));
+      ObjectDelete(0, PV_PFX + "D_v" + IntegerToString(i));
+   }
+   PV_g_prevRows = PV_g_dn;
+}
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int PV_OnInit()
+{
+   SetIndexBuffer(PV_BUF0 + 0, PV_g_buf, INDICATOR_DATA);
+   PlotIndexSetDouble(PV_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   PV_g_arUp = ShortToString(0x25B2); PV_g_arDn = ShortToString(0x25BC);
+   PV_LoadStates();
+   PV_DrawButtons();
+   EventSetTimer(60);
+   IndicatorSetString(INDICATOR_SHORTNAME, "Proven Edges");
+   return(INIT_SUCCEEDED);
+}
+
+void PV_OnDeinit(const int reason)
+{
+   EventKillTimer();
+   ObjectsDeleteAll(0, PV_PFX);
+   ChartRedraw();
+}
+
+void PV_OnTimer()
+{
+   if(PV_g_total < 50) return;
+   PV_Compute();
+   PV_DrawAll();
+   PV_DrawPanel(PV_g_c[PV_g_total - 1]);
+   ChartRedraw();
+}
+
+void PV_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_CHART_CHANGE && PV_g_total > 50) { PV_DrawButtons(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); ChartRedraw(); return; }
+   if(id != CHARTEVENT_OBJECT_CLICK) return;
+   string bp = PV_PFX + "B_";
+   if(StringFind(sparam, bp) != 0) return;
+   int i = (int)StringToInteger(StringSubstr(sparam, StringLen(bp)));
+   if(i < 0 || i >= PV_NB) return;
+   PV_g_on[i] = !PV_g_on[i];
+   PV_SaveStates();
+   PV_DrawButtons();
+   if(PV_g_total > 50) { PV_DrawAll(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); }
+   ChartRedraw();
+}
+
+int PV_OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < 60) return(0);
+   bool retry = (!PV_g_dOk && TimeLocal() - PV_g_lastTry >= 2);
+   if(time[rates_total - 1] != PV_g_lastBar || prev_calculated == 0 || retry)
+   {
+      PV_g_lastTry = TimeLocal();
+      PV_g_lastBar = time[rates_total - 1];
+      PV_g_total = rates_total;
+      ArrayCopy(PV_g_c, close); ArrayCopy(PV_g_t, time);
+      PV_Compute();
+      PV_DrawAll();
+   }
+   else if(PV_g_total == rates_total)
+   {
+      PV_g_c[rates_total - 1] = close[rates_total - 1];
+   }
+   PV_DrawButtons();
+   PV_DrawPanel(close[rates_total - 1]);
    ChartRedraw();
    return(rates_total);
 }
