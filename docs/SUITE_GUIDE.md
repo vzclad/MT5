@@ -1,0 +1,79 @@
+# SmartMoney Suite: user guide
+
+`Indicators/SmartMoney_Suite.mq5` is **one indicator** that contains every method. Put only this file on your chart. You don't need the separate indicators unless you want one method on its own chart.
+
+> The suite file is **generated**. To change a method, edit its engine file and run `python3 tools/build_suite.py`:
+>
+> | Method | Engine file |
+> |---|---|
+> | SMC, ICT, AMD, Patterns | `SMC_ICT_Structure_Pro.mq5` |
+> | Order Flow, Pending | `OrderFlow_Liquidity_Map.mq5` |
+> | Whale, Sentiment | `SmartMoney_Whale_Detector.mq5` |
+> | Banks | `Institutional_Levels.mq5` |
+
+## Screen layout
+
+```
++------------------------------------------------------------------------------------+
+| OVERALL:  STRONG BUY ▲   buy 6 | sell 1 | 9 methods   AI: 64% up      [VIEW: SOLO] |
+| [SMC ▲] [ICT ▲] [AMD -] [PATTERNS -] [ORDER FLOW ▲] [PENDING ▲] [WHALE ▲] [SENTIMENT ▼] [BANKS ▲] [AI 64%] |
+|                                                                 +----------------+ |
+|                 chart drawings of the selected method           | method buttons | |
+|                                                                 | (its functions)| |
+|                                                                 +----------------+ |
+|                                                                 |  its dashboard | |
++------------------------------------------------------------------------------------+
+```
+
+- **Row 1, OVERALL signal:** the result of all methods voting together.
+  - **STRONG BUY / STRONG SELL:** at least 5 methods agree (input `Methods that must agree`) and at most 1 disagrees.
+  - **BUY / SELL:** at least 2 more methods on one side than on the other.
+  - **WAIT / NEUTRAL:** anything else.
+  - An alert fires when the overall signal changes.
+- **Row 2, method buttons:** each shows its own vote: ▲ buy, ▼ sell, – neutral, n/a no data. Hover a button for an explanation of the method and the reason for its current vote.
+  - Click a method and its **function buttons** and **dashboard** appear on the right.
+- **VIEW: SOLO / ALL:**
+  - SOLO draws only the selected method, so drawings don't mix.
+  - ALL draws everything that is switched on.
+
+## The methods
+
+| Method | What it contains | How it votes |
+|---|---|---|
+| **SMC** | Swing/internal BOS & CHoCH, HH/HL/LH/LL, order blocks, breakers, mitigation blocks, FVG/IFVG, BSL/SSL, EQH/EQL, sweeps, premium/discount | Swing trend when internal structure agrees |
+| **ICT** | HTF FVG, PDH/PWH, Fibonacci, OTE, sessions, Silver Bullet (03-04, 10-11, 14-15 NY), ICT Model 1 with an 8-point checklist and trade boxes, SMT | Live Model 1 setup, else HTF trend |
+| **AMD** | Power of 3: A = Asia accumulation range, M = Judas swing (Asia high/low swept before New York), D = distribution, confirmed by a close back inside the range and beyond the midnight open. Midnight open line. Success/fail history per day. | Today's confirmed AMD direction |
+| **PATTERNS** | Double top/bottom, head & shoulders, inverse H&S, rising/falling wedge with entry/stop/target | Active pattern direction |
+| **ORDER FLOW** | Volume profile (POC/VAH/VAL), tick-rule buy vs sell flow (24h, 1h), estimated delta, FX option expiry levels | 1-hour flow above 55% on one side |
+| **PENDING** | Estimated pending orders (sell left / buy right), real OANDA pending orders, broker DOM, **HIDDEN ORDERS** (price, type, score, x-average, %, reason, OANDA %), liquidity heatmap with stop runs | Draw on liquidity: the bigger untouched stop pool within 3 ATR |
+| **WHALE** | Whale bubbles, VSA, Wyckoff spring/upthrust, CVD divergence, session VWAP + bands, anchored VWAPs, naked POCs, OBV / A-D / CMF / Smart Money Index | Whale Score beyond ±15 |
+| **SENTIMENT** | Retail (Myfxbook), OANDA positions, COT (shown in the WHALE panel) | Contrarian retail + COT change |
+| **BANKS** | Initial Balance + 1.5x/2x extensions + break statistics, ADR (% used, ADR high/low), daily/weekly/monthly opens, floor pivots, WM/R 4pm fix and LBMA gold fix times + measured "fix reversal" %, month-end fix, round numbers, CTA trend (12-month momentum, 50/200, Donchian), dollar index, hour/weekday seasonality with a t-test | Majority of opens, CTA trend, dollar index, IB break, ADR exhaustion, seasonality |
+| **AI LEARN** | See below | Not counted in OVERALL (it learns *from* the other methods) |
+
+## AI LEARN: how the suite learns
+
+1. For every bar in history, the suite records what each method said, using only what was known **at that bar**:
+
+   | | | | |
+   |---|---|---|---|
+   | SMC | ICT | AMD | PATTERNS |
+   | FLOW | LIQUIDITY | WHALE | PREM/DISC |
+   | VWAP | | | |
+
+2. It then checks what price did next. If it moved **+1 ATR first** within 12 bars, the bar is labelled UP. If it moved **−1 ATR first**, DOWN. Both outcome settings are inputs.
+3. A **logistic regression** learns a weight for each method. Methods that worked on this symbol and timeframe get a large weight; methods that did not get a small or negative one.
+4. **Honest test:** the model is trained on the oldest 70% of the history and then tested on the newest 30%, which it has never seen. The panel shows that accuracy next to the coin-flip baseline. After the test, the model is retrained on everything.
+5. The current bar gets a **P(up)**. The AI button shows it, and it votes only when the edge exceeds the `InpAIMinEdge` input.
+
+The AI panel also shows each method's **hit-rate**: when that method said BUY or SELL in the past, how often price went that way. This shows which methods work on your chart.
+
+> Past accuracy is no guarantee. A good unseen-data score on one symbol/timeframe does not carry over to another. Always compare with the baseline.
+
+## Install
+1. Copy `SmartMoney_Suite.mq5` to `MQL5/Indicators/` and compile it (F7).
+2. Optional data feeders:
+   - `Experts/OANDA_OrderBook_Feeder.mq5`: real pending orders and positions.
+   - `Experts/SmartMoney_Data_Feeder.mq5`: COT and Myfxbook.
+   - See `docs/API_SETUP_GUIDE.md`.
+3. Use an **M5–H1 chart** for everything time-based (sessions, AMD, Silver Bullet, IB, fixes). H4/D1 still works for structure, patterns and banks levels.
