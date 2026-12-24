@@ -31,7 +31,7 @@ Kharab saal: 2022 PF 0.85, 2023 PF 0.94. Zaroori: chhutti wale hafte mein tester
 Scripts/SmartMoney_Make_Test_Symbol.mq5 se XAUUSD_SMTEST banao aur us par test karo.
 
 STATUS: Push ho chuka. MetaEditor mein Signal, Suite, Tester EA aur Scripts compile: 0 errors, 0 warnings. Demo chart par
-indicators lag chuke. Tester EA se demo par live trades ABHI NAHI chalaye.
+indicators lag chuke. Tester EA (magic 551155) user ki ijazat se Exness demo par lagaya gaya (25 Dec 2026); live demo result abhi baqi.
 
 RULES: OANDA token / Myfxbook password kabhi file/commit mein nahi. Har change ke baad build_suite.py chala kar
 suite regenerate karo aur commit + push karo. Koi munafe ki guarantee ka daawa nahi.

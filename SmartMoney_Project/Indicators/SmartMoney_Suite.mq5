@@ -9272,7 +9272,7 @@ void SG_DrawPanel()
       if(!SG_IsGold()) { k[n] = "WARNING"; v[n] = "no edge found here, tested on GOLD only"; c[n] = clrOrange; n++; }
    }
    int rh = SG_InpSigFont + 9, W = SG_InpSigPanelW, hd = 34;
-   int x = MathMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10), y = SG_InpSigPanelY;
+   int x = MathMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 72), y = SG_InpSigPanelY;
    if(SG_g_rows == 0) ObjectsDeleteAll(0, SG_PFX + "P");      // first draw: boxes must be created before the text
    SG_Rect(SG_PFX + "P0", x, y, W, hd, SG_StateColor(), clrBlack);
    SG_Rect(SG_PFX + "P1", x, y + hd, W, n * rh + 10, C'16,20,28', C'70,80,100');

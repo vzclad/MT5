@@ -5,7 +5,7 @@
 //|   It refuses to run on a real-money account.                     |
 //+------------------------------------------------------------------+
 #property copyright "vzclad"
-#property version   "1.00"
+#property version   "1.10"
 #property description "Back / forward test of the SmartMoney signal. Strategy Tester or DEMO account only."
 #include <Trade\Trade.mqh>
 
@@ -150,6 +150,24 @@ int OnInit()
    if(InpStopATR <= 0 || InpRiskPct <= 0 || InpRiskPct > 5) { Print("Check inputs: stop > 0, risk 0-5 %"); return(INIT_PARAMETERS_INCORRECT); }
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetTypeFillingBySymbol(_Symbol);
+   if(!MQLInfoInteger(MQL_TESTER))
+   {
+      bool can = TerminalInfoInteger(TERMINAL_TRADE_ALLOWED) && MQLInfoInteger(MQL_TRADE_ALLOWED) && AccountInfoInteger(ACCOUNT_TRADE_EXPERT);
+      string m = StringFormat("SmartMoney EA  DEMO  %s  risk %.2f%%  equity %.2f  trading %s  (terminal %d, EA %d, account %d)", _Symbol, InpRiskPct,
+                              AccountInfoDouble(ACCOUNT_EQUITY), can ? "ALLOWED" : "BLOCKED: press Algo Trading", (int)TerminalInfoInteger(TERMINAL_TRADE_ALLOWED),
+                              (int)MQLInfoInteger(MQL_TRADE_ALLOWED), (int)AccountInfoInteger(ACCOUNT_TRADE_EXPERT));
+      Print("SMEA: ", m);
+      Comment(m);
+      double at = 0;
+      MqlRates r[];
+      int c = CopyRates(_Symbol, PERIOD_H1, 0, 600, r);
+      for(int i = 1; i < c; i++)
+      {
+         double t = MathMax(r[i].high - r[i].low, MathMax(MathAbs(r[i].high - r[i - 1].close), MathAbs(r[i].low - r[i - 1].close)));
+         at = (i == 1) ? t : (at * 13.0 + t) / 14.0;
+      }
+      PrintFormat("SMEA: H1 bars %d  stop distance now %.2f  lots now %.2f (0 = account too small for this risk)  own position %d", c, InpStopATR * at, Lots(InpStopATR * at), (int)MyPosition());
+   }
    return(INIT_SUCCEEDED);
 }
 
@@ -239,6 +257,7 @@ void OnTick()
    SigSeries(h, n, d, nd, tr, at, sg);
    int s = sg[n - 2];
    if(s == 0) return;
+   if(!MQLInfoInteger(MQL_TESTER) && TimeCurrent() - h1 > 300) { Print("SMEA: signal is older than 5 minutes, no late entry"); return; }
    double dist = InpStopATR * at[n - 2], lots = Lots(dist);
    if(lots <= 0) { Print("Signal skipped: the minimum lot is too big for ", InpRiskPct, " % risk"); return; }
    double px = SymbolInfoDouble(_Symbol, s > 0 ? SYMBOL_ASK : SYMBOL_BID);
