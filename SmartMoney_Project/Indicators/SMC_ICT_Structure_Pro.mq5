@@ -456,6 +456,7 @@ void Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
 
 void Notify(string msg)
 {
+   if(!Hub_Visible(0) && !Hub_Visible(1) && !Hub_Visible(2) && !Hub_Visible(3)) return;   // suite: silent while hidden
    if(InpAlertPopup) Alert(msg);
    if(InpAlertPush)  SendNotification(msg);
 }

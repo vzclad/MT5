@@ -26,6 +26,7 @@ OPTIONAL = [
     ("NW", "Indicators/News_Calendar.mq5", "NEWS vote"),
     ("RK", "Indicators/Risk_Manager.mq5", "RISK"),
     ("PV", "Indicators/Proven_Edges.mq5", "PROVEN vote"),
+    ("SG", "Indicators/SmartMoney_Signal.mq5", "MAIN SIGNAL"),
 ]
 AI2 = "tools/suite_ai2.mqh"
 HUB = "tools/suite_hub.mqh"
@@ -160,7 +161,21 @@ def module_body(prefix, path):
     return rename(src, prefix, names), names
 
 
+def inject_core():
+    """Copy tools/signal_core.mqh between the markers of the signal indicator and the tester EA."""
+    core = open(os.path.join(ROOT, "tools/signal_core.mqh"), encoding="utf-8").read().rstrip()
+    block = "//@SIGNAL_CORE BEGIN (edit tools/signal_core.mqh)\n" + core + "\n//@SIGNAL_CORE END"
+    for path in ("Indicators/SmartMoney_Signal.mq5", "Experts/SmartMoney_Signal_Tester.mq5"):
+        full = os.path.join(ROOT, path)
+        src = open(full, encoding="utf-8").read()
+        new, n = re.subn(r"//@SIGNAL_CORE BEGIN.*?//@SIGNAL_CORE END|//@SIGNAL_CORE$", lambda m: block, src, flags=re.S | re.M)
+        if n != 1:
+            sys.exit("ERROR %s: signal core marker missing" % path)
+        open(full, "w", encoding="utf-8").write(new)
+
+
 def main():
+    inject_core()
     header = open(os.path.join(ROOT, "tools/suite_header.mqh"), encoding="utf-8").read()
     hub = open(os.path.join(ROOT, HUB), encoding="utf-8").read()
     mods = list(MODULES)
@@ -230,7 +245,7 @@ def main():
     for p, n in all_names.items():
         known.update(p + "_" + x for x in n)
     hub_code = "".join(t for is_code, t in split_code(hub) if is_code)
-    missing = sorted({t for t in re.findall(r"(?<![\w.])((?:SMC|OF|WH|BK)_\w+)", hub_code)} - known)
+    missing = sorted({t for t in re.findall(r"(?<![\w.])((?:SMC|OF|WH|BK|SG)_\w+)", hub_code)} - known)
     if missing:
         print("HUB references unknown engine identifiers:", missing)
         sys.exit(1)

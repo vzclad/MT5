@@ -11,6 +11,9 @@
 > | Whale, Sentiment | `SmartMoney_Whale_Detector.mq5` |
 > | Banks | `Institutional_Levels.mq5` |
 
+> **Version 2.0:** the top bar now shows the back-tested MAIN SIGNAL (see `guides/SmartMoney_Signal_Guide.pdf`). The method votes and
+> the evidence-weighted score described below are information only: tested on gold H1 2010-2026, the old OVERALL score lost money (PF 0.85).
+
 ## Screen layout
 
 ```

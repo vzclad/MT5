@@ -16,14 +16,16 @@ STRUCTURE (SmartMoney_Project/):
 - docs/: SUITE_GUIDE.md, API_SETUP_GUIDE.md, research_world/ (8 reports + FINAL_proven_methods.md),
   guides/ (har file ki Roman Urdu PDF), SmartMoney_Suite_Guide_RomanUrdu.pdf.
 
-SYSTEM: 12 methods + AI LEARN (logistic, walk-forward 70/30) + AI-2 (k-NN Lorentzian, triple barrier, purged CV).
-Overall score evidence-weighted: weights SMC .5, ICT .5, AMD 0, PATTERNS 0, OF .5, PENDING 0, WHALE .25,
-SENTIMENT .5, BANKS 1.0, NEWS .75, RISK 0, PROVEN 2.0. Vetoes: news blackout, risk STOP, spread > 20% of stop.
-Grades A+/A/B/C. UI: top row OVERALL signal, 2nd row method buttons, click -> function buttons + dashboard
-right side (canvas rendering, buttons upar same width).
+MAIN SIGNAL (naya, backtested): Indicators/SmartMoney_Signal.mq5, suite mein prefix SG_. Rule: D1 trend + H1 close 55-bar
+breakout, stop/trail 4 ATR. Core sirf tools/signal_core.mqh mein edit karo (build_suite.py isay indicator, suite aur
+Experts/SmartMoney_Signal_Tester.mq5 mein daalta hai). Baqi 12 methods + AI sirf maloomat hain, signal ka hissa nahi.
+UI: SIGNAL button = saaf chart (arrows, entry, SL, target); method button = us ki drawings.
 
-STATUS: Code complete aur push ho chuka. Naya version ABHI COMPILE NAHI HUA (yahan MetaEditor nahi);
-purane versions 0 errors the. Koi backtest/live result nahi.
+BACKTEST: tools/backtest/ (fetch.py HistData se data, smoke.py, search.py, robust.py, holdout.py, parity.py; DATA_DIR env).
+Gold H1: 2010-18 PF 1.25, 2019-22 PF 1.41, forward 2023-26 PF 1.71 (win 45%, +0.24R, 162 trades). Forex/silver par edge nahi.
+Purana OVERALL signal PF 0.85 tha. 2023-26 holdout istemal ho chuka: naye rule ka asli test sirf aage ka data hai.
+
+STATUS: Push ho chuka. MetaEditor mein ABHI COMPILE NAHI HUA; MT5 Strategy Tester / demo test bhi baqi.
 
 RULES: OANDA token / Myfxbook password kabhi file/commit mein nahi. Har change ke baad build_suite.py chala kar
 suite regenerate karo aur commit + push karo. Koi munafe ki guarantee ka daawa nahi.

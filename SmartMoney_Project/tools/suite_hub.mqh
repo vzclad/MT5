@@ -39,8 +39,10 @@ datetime g_hubLastBar = 0;
 string   g_hubUp = "", g_hubDn = "";
 double   HubBuf[];
 
-int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = AI LEARN
-bool Hub_Visible(int m) { return !g_hubSolo || m == Hub_Active(); }
+bool     g_hubSig = true;        // SIGNAL view: clean chart, only the main signal
+// 99 = SIGNAL view; SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = NEWS ... HUB_NM = AI LEARN
+int  Hub_Active()       { return g_hubSig ? 99 : (g_hubActive == 7 ? 6 : g_hubActive); }
+bool Hub_Visible(int m) { return !g_hubSig && (!g_hubSolo || m == Hub_Active()); }
 
 string Hub_Dir(int d) { return d > 0 ? "BULL" : (d < 0 ? "BEAR" : "FLAT"); }
 
@@ -315,6 +317,9 @@ void Hub_Compute()
    else if(o != 0 && a >= 0.5) g_hubGradeNow = "A";
    else if(o != 0)             g_hubGradeNow = "B";
    else                        g_hubGradeNow = "C";
+#ifdef HAS_SG
+   o = SG_g_ok ? SG_g_state : 0;      // the shown signal is the back-tested rule; the votes above are information
+#endif
    g_hubOverall = o;
 }
 
@@ -511,7 +516,7 @@ void AI_Run()
 void Hub_AIPanel()
 {
    string pf = HUB_PFX + "ai_";
-   if(g_hubActive != HUB_NM)
+   if(g_hubSig || g_hubActive != HUB_NM)
    {
       if(ObjectFind(0, pf + "bg") >= 0) ObjectsDeleteAll(0, pf);
       g_aiRows = 0;
@@ -628,14 +633,21 @@ void Hub_Draw()
       default: ot = "WAIT / NEUTRAL";         oc = C'85,85,95';   break;
    }
    string txt = StringFormat("OVERALL:  %s  grade %s  score %+.2f   buy %d | sell %d | %d methods", ot, g_hubGradeNow, g_hubScore, g_hubBuy, g_hubSell, g_hubN);
+   string tip = "";
+#ifdef HAS_SG
+   txt = SG_ShortText();
+   if(MathAbs(g_hubOverall) == 1) oc = SG_StateColor();
+   if(g_hubVeto && MathAbs(g_hubOverall) != 1) { txt = "CAREFUL: " + g_hubVetoWhy + "   |   " + txt; oc = C'150,110,0'; }
+   tip = StringFormat("Back-tested H1 rule (gold). Other methods, information only: buy %d, sell %d of %d.", g_hubBuy, g_hubSell, g_hubN);
+#else
    if(g_hubVeto) { txt = "WAIT - " + g_hubVetoWhy; oc = C'150,110,0'; }
-   if(g_aiOk) txt += StringFormat("   AI: %.0f%% up", 100 * g_aiP);
-#ifdef HAS_AI2
-   txt += AI2_Text();
+   tip = "Evidence-weighted vote of all methods. News blackout / risk stop force WAIT.";
 #endif
    Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 9,
-           "Evidence-weighted vote of all methods (proven methods count more). STRONG = score >= 0.5, BUY/SELL = 0.25. Grade A+ = strong + proven edge + AI agree. News blackout / risk stop force WAIT.");
-   Hub_Btn(HUB_PFX + "view", x + 566, y, 110, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
+           tip);
+   Hub_Btn(HUB_PFX + "sig", x + 566, y, 90, 24, "SIGNAL", g_hubSig ? C'0,110,85' : C'30,60,110', clrWhite, g_hubSig ? clrGold : clrBlack, 8,
+           "Clean chart: only BUY / SELL arrows, entry, stop loss, target. Click a method below to look at its drawings.");
+   Hub_Btn(HUB_PFX + "view", x + 660, y, 90, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
            "SOLO = only the selected method is drawn. ALL = every method's drawings together.");
    int cw = 72;
    for(int k = 0; k < HUB_NM; k++)
@@ -643,7 +655,7 @@ void Hub_Draw()
       int v = g_hubVote[k];
       string sym = (v == HUB_NA) ? "n/a" : (v > 0 ? g_hubUp : (v < 0 ? g_hubDn : "-"));
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (k == g_hubActive);
+      bool act = (!g_hubSig && k == g_hubActive);
       string t = (act ? "[ " : "") + g_hubName[k] + " " + sym + (act ? " ]" : "");
       Hub_Btn(HUB_PFX + "m" + IntegerToString(k), x + k * (cw + 2), y + 28, cw, 22, t, bg, clrWhite, act ? clrGold : C'20,20,25', 7,
               g_hubLearn[k] + "  EVIDENCE: " + g_hubGrade[k] + StringFormat(" (weight %.2g)", g_hubW[k]) + "  NOW: " + g_hubWhy[k]);
@@ -653,7 +665,7 @@ void Hub_Draw()
       int v = g_aiVote;
       string sym = (v == HUB_NA) ? "..." : StringFormat("%.0f%%", 100 * g_aiP);
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (g_hubActive == HUB_NM);
+      bool act = (!g_hubSig && g_hubActive == HUB_NM);
       Hub_Btn(HUB_PFX + "m" + IntegerToString(HUB_NM), x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
               act ? clrGold : C'20,20,25', 7,
               "AI LEARNING: learns from this chart's history which methods actually worked (logistic regression, tested on unseen bars). Click for details.");
@@ -666,6 +678,7 @@ void Hub_Save()
    string p = HUB_PFX + IntegerToString(ChartID()) + "_";
    GlobalVariableSet(p + "act", g_hubActive);
    GlobalVariableSet(p + "solo", g_hubSolo ? 1.0 : 0.0);
+   GlobalVariableSet(p + "sig", g_hubSig ? 1.0 : 0.0);
 }
 
 void Hub_Load()
@@ -673,12 +686,15 @@ void Hub_Load()
    string p = HUB_PFX + IntegerToString(ChartID()) + "_";
    g_hubActive = GlobalVariableCheck(p + "act") ? (int)GlobalVariableGet(p + "act") : 0;
    if(g_hubActive < 0 || g_hubActive > HUB_NM) g_hubActive = 0;
+   g_hubSig = GlobalVariableCheck(p + "sig") ? (GlobalVariableGet(p + "sig") > 0.5) : true;
    g_hubSolo = GlobalVariableCheck(p + "solo") ? (GlobalVariableGet(p + "solo") > 0.5) : InpHubSolo;
 }
 
 // redraw every engine after the selected method or the view changed
 void Hub_RedrawEngines()
 {
+   // ICT model arrows only in the ICT view, so they are not mistaken for the main signal
+   for(int q = 0; q < 2; q++) PlotIndexSetInteger(SMC_BUF0 + q, PLOT_DRAW_TYPE, Hub_Visible(1) ? DRAW_ARROW : DRAW_NONE);
    if(SMC_g_total > 10)
    {
       SMC_DrawAll();
@@ -712,15 +728,19 @@ void Hub_RedrawEngines()
 #ifdef HAS_PV
    if(PV_g_total > 2) { PV_DrawAll(); PV_DrawButtons(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); }
 #endif
+#ifdef HAS_SG
+   if(SG_g_total > 1) { SG_DrawTrades(); SG_DrawPanel(); }
+#endif
 }
 
 void Hub_Click(string name)
 {
-   if(name == HUB_PFX + "view") g_hubSolo = !g_hubSolo;
+   if(name == HUB_PFX + "sig") g_hubSig = !g_hubSig;
+   else if(name == HUB_PFX + "view") { g_hubSolo = !g_hubSolo; g_hubSig = false; }
    else if(StringFind(name, HUB_PFX + "m") == 0)
    {
       int k = (int)StringToInteger(StringSubstr(name, StringLen(HUB_PFX) + 1));
-      if(k >= 0 && k <= HUB_NM) g_hubActive = k;      // HUB_NM = AI LEARN
+      if(k >= 0 && k <= HUB_NM) { g_hubActive = k; g_hubSig = false; }      // HUB_NM = AI LEARN
    }
    Hub_Save();
    Hub_RedrawEngines();
@@ -757,6 +777,11 @@ int OnInit()
    r = PV_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
 #endif
+#ifdef HAS_SG
+   r = SG_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+   for(int q = 0; q < 2; q++) PlotIndexSetInteger(SMC_BUF0 + q, PLOT_DRAW_TYPE, Hub_Visible(1) ? DRAW_ARROW : DRAW_NONE);
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -781,6 +806,9 @@ void OnDeinit(const int reason)
 #ifdef HAS_PV
    PV_OnDeinit(reason);
 #endif
+#ifdef HAS_SG
+   SG_OnDeinit(reason);
+#endif
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -799,6 +827,9 @@ void OnTimer()
 #endif
 #ifdef HAS_PV
    PV_OnTimer();
+#endif
+#ifdef HAS_SG
+   SG_OnTimer();
 #endif
    Hub_Compute();
    Hub_Draw();
@@ -830,6 +861,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 #ifdef HAS_PV
    PV_OnChartEvent(id, lparam, dparam, sparam);
 #endif
+#ifdef HAS_SG
+   SG_OnChartEvent(id, lparam, dparam, sparam);
+#endif
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -857,23 +891,30 @@ int OnCalculate(const int rates_total,
 #ifdef HAS_PV
    PV_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
 #endif
+#ifdef HAS_SG
+   SG_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
    if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)
    {
+#ifndef HAS_SG
       bool first = (g_hubLastBar == 0);
+#endif
       g_hubLastBar = time[rates_total - 1];
       AI_Run();
 #ifdef HAS_AI2
       AI2_Run();
 #endif
+#ifndef HAS_SG
       if(!first && InpHubAlerts && g_hubPrev != 99 && g_hubOverall != g_hubPrev && g_hubOverall != 0)
       {
          string s = (g_hubOverall == 2) ? "STRONG BUY" : (g_hubOverall == 1 ? "BUY" : (g_hubOverall == -1 ? "SELL" : "STRONG SELL"));
          Alert(_Symbol + " " + SMC_TFName((ENUM_TIMEFRAMES)_Period) + " SmartMoney Suite: OVERALL " + s +
                StringFormat("  (buy %d / sell %d of %d methods)", g_hubBuy, g_hubSell, g_hubN));
       }
+#endif
       g_hubPrev = g_hubOverall;
    }
    HubBuf[rates_total - 1] = g_hubOverall;

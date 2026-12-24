@@ -13,11 +13,12 @@
 //|   on the right. SOLO view draws only the selected method.        |
 //+------------------------------------------------------------------+
 #property copyright   "vzclad"
-#property version     "1.00"
+#property version     "2.00"
+#property description "MAIN SIGNAL: back-tested H1 rule for gold with BUY/SELL arrows, entry, stop, target"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
-#property indicator_buffers 23
-#property indicator_plots   23
+#property indicator_buffers 24
+#property indicator_plots   24
 
 // SMC engine (0-2)
 #property indicator_label1  "ICT Model Buy"
@@ -83,7 +84,7 @@
 #property indicator_label18 "CVD (estimated)"
 #property indicator_type18  DRAW_NONE
 // Hub (18)
-#property indicator_label19 "OVERALL signal (+2 strong buy .. -2 strong sell)"
+#property indicator_label19 "MAIN signal (+2 new buy, +1 buy running, -1 / -2 sell)"
 #property indicator_type19  DRAW_NONE
 // Banks engine (19)
 #property indicator_label20 "BANKS vote"
@@ -95,6 +96,8 @@
 #property indicator_type22 DRAW_NONE
 #property indicator_label23 "PROVEN vote"
 #property indicator_type23 DRAW_NONE
+#property indicator_label24 "MAIN SIGNAL"
+#property indicator_type24 DRAW_NONE
 
 #include <Canvas\Canvas.mqh>
 
@@ -112,6 +115,8 @@
 #define HAS_RK_STATUS
 #define HAS_PV
 #define PV_BUF0 22
+#define HAS_SG
+#define SG_BUF0 23
 #define HAS_AI2
 
 input group "=== SUITE (overall signal) ==="
@@ -564,6 +569,7 @@ void SMC_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT 
 
 void SMC_Notify(string msg)
 {
+   if(!Hub_Visible(0) && !Hub_Visible(1) && !Hub_Visible(2) && !Hub_Visible(3)) return;   // suite: silent while hidden
    if(SMC_InpAlertPopup) Alert(msg);
    if(SMC_InpAlertPush)  SendNotification(msg);
 }
@@ -4542,6 +4548,7 @@ void WH_Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a
 
 void WH_Notify(string m)
 {
+   if(!Hub_Visible(6)) return;   // suite: silent while hidden
    if(WH_InpAlertPopup) Alert(m);
    if(WH_InpAlertPush)  SendNotification(m);
 }
@@ -8826,6 +8833,540 @@ int PV_OnCalculate(const int rates_total,
 
 
 //==================================================================
+// ENGINE SG  (generated from Indicators/SmartMoney_Signal.mq5)
+//==================================================================
+
+//+------------------------------------------------------------------+
+//|                                           SmartMoney_Signal.mq5  |
+//|   ONE tested signal, easy to read:                               |
+//|     BUY / SELL arrow on the entry candle, ENTRY + STOP + TARGET  |
+//|     lines, result of every past signal, and a small panel.       |
+//|   Works on any chart up to H1; the signal is always H1.          |
+//|   Closed candles only: arrows never move or disappear.           |
+//|   Evidence: docs/guides/SmartMoney_Signal_Guide.pdf          |
+//+------------------------------------------------------------------+
+
+input group "[SG] === MAIN SIGNAL ==="
+input double SG_InpStopATR     = 4.0;    // Stop and trailing distance (x ATR H1) - tested: 3 to 6
+input bool   SG_InpHalfTP1     = false;  // Close half at Target 1 (more wins, about half the profit)
+input int    SG_InpHistBars    = 15000;  // H1 candles of history to show and measure
+input int    SG_InpShowTrades  = 40;     // Past signals drawn on the chart
+input bool   SG_InpSigAlert    = true;   // Popup on a new signal / closed trade
+input bool   SG_InpSigPush     = false;  // Push notification to the phone
+input color  SG_InpBuyClr      = C'0,170,120';  // Buy colour
+input color  SG_InpSellClr     = C'225,60,60';  // Sell colour
+input int    SG_InpSigPanelW   = 330;    // Panel width
+input int    SG_InpSigPanelY   = 20;     // Panel Y
+input int    SG_InpSigFont     = 9;      // Panel font size
+
+//@SIGNAL_CORE BEGIN (edit tools/signal_core.mqh)
+//==================================================================
+// SIGNAL CORE  (single source: tools/signal_core.mqh, injected by tools/build_suite.py)
+//   BUY : D1 trend is up   and an H1 candle CLOSES above the high of the 55 candles before it
+//   SELL: D1 trend is down and an H1 candle CLOSES below the low  of the 55 candles before it
+//   Entry = open of the next H1 candle, stop = 4 x ATR(14), then the stop trails 4 x ATR behind
+//   the best price. Closed candles only: a signal never moves or disappears (no repaint).
+//   D1 trend = sign of the 1/3/6/12-month returns + SMA200 + Turtle 55/20, at least 2 net votes.
+//   Same rules as tools/backtest/holdout.py (verified trade by trade, tools/backtest/parity.py).
+//==================================================================
+#define SG_SIG_N 55
+struct SG_SSigTrade
+{
+   int      eBar, xBar, side;             // H1 bar index of entry / exit, +1 buy, -1 sell
+   datetime tIn, tOut;
+   double   pIn, pOut, atrIn, stop0, stop, tp1, resR;
+   bool     isOpen, hitTP1;
+};
+
+int SG_SigSgn(double v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); }
+
+// trend after each completed D1 candle
+void SG_SigDaily(const MqlRates &d[], int nd, int &tr[])
+{
+   ArrayResize(tr, nd);
+   int turtle = 0;
+   double sum = 0;
+   for(int i = 0; i < nd; i++)
+   {
+      tr[i] = 0;
+      sum += d[i].close;
+      if(i >= 200) sum -= d[i - 200].close;
+      if(i >= 55)
+      {
+         double hS = -1e300, lS = 1e300, hF = -1e300, lF = 1e300;
+         for(int k = i - 55; k < i; k++)
+         {
+            hS = MathMax(hS, d[k].high); lS = MathMin(lS, d[k].low);
+            if(k >= i - 20) { hF = MathMax(hF, d[k].high); lF = MathMin(lF, d[k].low); }
+         }
+         double c = d[i].close;
+         if(turtle != 1 && c > hS)       turtle = 1;
+         else if(turtle != -1 && c < lS) turtle = -1;
+         else if(turtle == 1 && c < lF)  turtle = 0;
+         else if(turtle == -1 && c > hF) turtle = 0;
+      }
+      if(i < 252) continue;
+      double c0 = d[i].close;
+      int ts = SG_SigSgn(c0 - d[i - 21].close) + SG_SigSgn(c0 - d[i - 63].close) + SG_SigSgn(c0 - d[i - 126].close) + SG_SigSgn(c0 - d[i - 252].close);
+      int net = SG_SigSgn((double)ts) + SG_SigSgn(c0 - sum / 200.0) + turtle;
+      tr[i] = (net >= 2) ? 1 : (net <= -2 ? -1 : 0);
+   }
+}
+
+// per H1 bar: D1 trend known at that time, ATR, channel and signal. The last bar of h[] is the forming one.
+void SG_SigSeries(const MqlRates &h[], int n, const MqlRates &d[], int nd, int &trend[], double &atr[], int &sig[])
+{
+   int dt[];
+   SG_SigDaily(d, nd, dt);
+   ArrayResize(trend, n); ArrayResize(atr, n); ArrayResize(sig, n);
+   int k = -1;
+   for(int i = 0; i < n; i++)
+   {
+      while(k + 1 < nd && d[k + 1].time <= h[i].time) k++;
+      trend[i] = (k >= 1) ? dt[k - 1] : 0;                       // last COMPLETED day
+      double tr = h[i].high - h[i].low;
+      if(i > 0) tr = MathMax(tr, MathMax(MathAbs(h[i].high - h[i - 1].close), MathAbs(h[i].low - h[i - 1].close)));
+      atr[i] = (i == 0) ? tr : (atr[i - 1] * 13.0 + tr) / 14.0;
+      sig[i] = 0;
+      if(i < SG_SIG_N + 1 || i >= n - 1 || trend[i] == 0) continue;  // closed bars only
+      double hh = -1e300, ll = 1e300, hp = -1e300, lp = 1e300;
+      for(int j = i - SG_SIG_N; j < i; j++)         { hh = MathMax(hh, h[j].high); ll = MathMin(ll, h[j].low); }
+      for(int j = i - 1 - SG_SIG_N; j < i - 1; j++) { hp = MathMax(hp, h[j].high); lp = MathMin(lp, h[j].low); }
+      if(trend[i] == 1  && h[i].close > hh && h[i - 1].close <= hp) sig[i] = 1;
+      if(trend[i] == -1 && h[i].close < ll && h[i - 1].close >= lp) sig[i] = -1;
+   }
+}
+
+// one trade at a time; if stop and target fall in one candle the stop counts. Returns the number of trades.
+int SG_SigSimulate(const MqlRates &h[], int n, const double &atr[], const int &sig[], double kAtr, double part, double pnt, SG_SSigTrade &t[])
+{
+   int cnt = 0, i = 0;
+   ArrayResize(t, 0);
+   while(i < n - 1)
+   {
+      if(sig[i] == 0 || atr[i] <= 0) { i++; continue; }
+      int s = sig[i], e = i + 1;
+      double r = kAtr * atr[i], px = h[e].open, best = px, stop = px - s * r, bank = 0, w = 1, out = 0;
+      bool closed = false, tp = false;
+      int x = e;
+      for(int j = e; j < n; j++)
+      {
+         x = j;
+         if(s > 0 && h[j].low <= stop)  { out = MathMin(stop, h[j].open); closed = true; break; }
+         if(s < 0 && h[j].high >= stop) { out = MathMax(stop, h[j].open); closed = true; break; }
+         if(!tp && ((s > 0 && h[j].high >= px + 0.5 * r) || (s < 0 && h[j].low <= px - 0.5 * r)))
+         {
+            tp = true;
+            if(part > 0) { bank = part * 0.5; w = 1.0 - part; }
+         }
+         if(j == n - 1) break;                                    // forming candle: do not trail yet
+         if(s > 0) { best = MathMax(best, h[j].high); stop = MathMax(stop, best - r); }
+         else      { best = MathMin(best, h[j].low);  stop = MathMin(stop, best + r); }
+      }
+      if(!closed) out = h[n - 1].close;
+      ArrayResize(t, cnt + 1, 256);
+      t[cnt].eBar = e; t[cnt].xBar = x; t[cnt].side = s;
+      t[cnt].tIn = h[e].time; t[cnt].tOut = h[x].time;
+      t[cnt].pIn = px; t[cnt].pOut = out; t[cnt].atrIn = atr[i];
+      t[cnt].stop0 = px - s * r; t[cnt].stop = stop; t[cnt].tp1 = px + s * 0.5 * r;
+      t[cnt].resR = bank + w * s * (out - px) / r - (double)h[e].spread * pnt / r;
+      t[cnt].isOpen = !closed; t[cnt].hitTP1 = tp;
+      cnt++;
+      if(!closed) break;
+      i = x;
+   }
+   return cnt;
+}
+//@SIGNAL_CORE END
+
+#define SG_PFX  "SMSIG_"
+
+
+double    SG_g_buf[];
+int       SG_g_total = 0;
+bool      SG_g_ok = false;
+string    SG_g_msg = "loading H1 / D1 history...";
+MqlRates  SG_g_h[], SG_g_d[];
+int       SG_g_trend[], SG_g_sig[];
+double    SG_g_atr[];
+SG_SSigTrade SG_g_tr[];
+int       SG_g_nt = 0, SG_g_nh = 0;
+int       SG_g_state = 0;                  // +2 new buy, +1 buy running, 0 wait, -1 sell running, -2 new sell
+int       SG_g_dTrend = 0;
+double    SG_g_trigger = 0;                // H1 close beyond this price gives the next signal
+datetime  SG_g_lastH1 = 0, SG_g_lastTry = 0, SG_g_alertIn = 0;
+bool      SG_g_alertInit = false, SG_g_alertOpen = false;
+int       SG_g_rows = 0;
+string    SG_g_up = "", SG_g_dn = "";
+// measured on this broker's own history
+int       SG_g_sN = 0, SG_g_sWin = 0, SG_g_s2Win = 0, SG_g_yN = 0, SG_g_yWin = 0;
+double    SG_g_sPF = 0, SG_g_sAvg = 0, SG_g_s2PF = 0, SG_g_s2Avg = 0, SG_g_ySum = 0;
+
+bool SG_IsGold()
+{
+   string s = _Symbol;
+   StringToUpper(s);
+   return StringFind(s, "XAU") >= 0 || StringFind(s, "GOLD") >= 0;
+}
+
+string SG_Px(double p) { return DoubleToString(p, _Digits); }
+
+bool SG_LoadBars()
+{
+   int want = MathMax(1500, SG_InpHistBars);
+   int nh = CopyRates(_Symbol, PERIOD_H1, 0, want, SG_g_h);
+   if(nh < 400) { SG_g_msg = "loading H1 history..."; return false; }
+   MqlRates all[];
+   int na = CopyRates(_Symbol, PERIOD_D1, 0, want / 23 + 420, all);
+   if(na < 270) { SG_g_msg = "loading D1 history..."; return false; }
+   ArrayResize(SG_g_d, na);
+   int nd = 0;
+   for(int i = 0; i < na; i++)                       // brokers with a small Sunday candle: leave it out
+   {
+      MqlDateTime q;
+      TimeToStruct(all[i].time, q);
+      if(q.day_of_week == 0) continue;
+      SG_g_d[nd] = all[i];
+      nd++;
+   }
+   ArrayResize(SG_g_d, nd);
+   SG_g_nh = nh;
+   SG_SigSeries(SG_g_h, nh, SG_g_d, nd, SG_g_trend, SG_g_atr, SG_g_sig);
+   return true;
+}
+
+void SG_Measure()
+{
+   SG_SSigTrade f[];
+   int n = SG_SigSimulate(SG_g_h, SG_g_nh, SG_g_atr, SG_g_sig, SG_InpStopATR, 0.0, _Point, f);
+   double w = 0, l = 0, sum = 0;
+   SG_g_sN = 0; SG_g_sWin = 0; SG_g_yN = 0; SG_g_yWin = 0; SG_g_ySum = 0;
+   datetime yr = SG_g_h[SG_g_nh - 1].time - 365 * 86400;
+   for(int i = 0; i < n; i++)
+   {
+      if(f[i].isOpen) continue;
+      double r = f[i].resR;
+      SG_g_sN++; sum += r;
+      if(r > 0) { SG_g_sWin++; w += r; } else l -= r;
+      if(f[i].tIn >= yr) { SG_g_yN++; SG_g_ySum += r; if(r > 0) SG_g_yWin++; }
+   }
+   SG_g_sPF = (l > 0) ? w / l : 0; SG_g_sAvg = (SG_g_sN > 0) ? sum / SG_g_sN : 0;
+   n = SG_SigSimulate(SG_g_h, SG_g_nh, SG_g_atr, SG_g_sig, SG_InpStopATR, 0.5, _Point, f);
+   w = 0; l = 0; sum = 0; SG_g_s2Win = 0;
+   for(int i = 0; i < n; i++)
+   {
+      if(f[i].isOpen) continue;
+      double r = f[i].resR;
+      sum += r;
+      if(r > 0) { SG_g_s2Win++; w += r; } else l -= r;
+   }
+   SG_g_s2PF = (l > 0) ? w / l : 0; SG_g_s2Avg = (SG_g_sN > 0) ? sum / SG_g_sN : 0;
+}
+
+void SG_Tell(string m)
+{
+   if(SG_InpSigAlert) Alert(m);
+   if(SG_InpSigPush)  SendNotification(m);
+}
+
+void SG_Compute()
+{
+   SG_g_ok = SG_LoadBars();
+   if(!SG_g_ok) return;
+   SG_g_nt = SG_SigSimulate(SG_g_h, SG_g_nh, SG_g_atr, SG_g_sig, SG_InpStopATR, SG_InpHalfTP1 ? 0.5 : 0.0, _Point, SG_g_tr);
+   SG_g_dTrend = SG_g_trend[SG_g_nh - 1];
+   SG_g_state = 0;
+   if(SG_g_nt > 0 && SG_g_tr[SG_g_nt - 1].isOpen)
+      SG_g_state = SG_g_tr[SG_g_nt - 1].side * (SG_g_tr[SG_g_nt - 1].eBar == SG_g_nh - 1 ? 2 : 1);
+   double hh = -DBL_MAX, ll = DBL_MAX;
+   for(int j = SG_g_nh - 1 - SG_SIG_N; j < SG_g_nh - 1; j++) { hh = MathMax(hh, SG_g_h[j].high); ll = MathMin(ll, SG_g_h[j].low); }
+   SG_g_trigger = (SG_g_dTrend > 0) ? hh : (SG_g_dTrend < 0 ? ll : 0);
+   if(SG_g_lastH1 != SG_g_h[SG_g_nh - 1].time) { SG_g_lastH1 = SG_g_h[SG_g_nh - 1].time; SG_Measure(); }
+   // alerts: only for what happens after the indicator was attached
+   if(SG_g_nt > 0)
+   {
+      int k = SG_g_nt - 1;
+      if(SG_g_alertInit && SG_g_alertOpen)
+         for(int i = k; i >= 0 && SG_g_tr[i].tIn >= SG_g_alertIn; i--)
+            if(SG_g_tr[i].tIn == SG_g_alertIn && !SG_g_tr[i].isOpen)
+               SG_Tell(_Symbol + ": " + (SG_g_tr[i].side > 0 ? "BUY" : "SELL") + " CLOSED at " + SG_Px(SG_g_tr[i].pOut) + StringFormat("  result %+.1fR", SG_g_tr[i].resR));
+      if(SG_g_alertInit && SG_g_tr[k].tIn > SG_g_alertIn && SG_g_tr[k].isOpen)
+         SG_Tell(_Symbol + ": NEW " + (SG_g_tr[k].side > 0 ? "BUY" : "SELL") + "  entry " + SG_Px(SG_g_tr[k].pIn) + "  stop loss " + SG_Px(SG_g_tr[k].stop0) + "  target 1 " + SG_Px(SG_g_tr[k].tp1));
+      SG_g_alertIn = SG_g_tr[k].tIn;
+      SG_g_alertOpen = SG_g_tr[k].isOpen;
+   }
+   SG_g_alertInit = true;
+}
+
+//------------------------------------------------------------------
+// drawing
+//------------------------------------------------------------------
+void SG_Seg(string n, datetime t1, double p1, datetime t2, double p2, color c, ENUM_LINE_STYLE st, int w)
+{
+   ObjectCreate(0, n, OBJ_TREND, 0, t1, p1, t2, p2);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_STYLE, st);
+   ObjectSetInteger(0, n, OBJPROP_WIDTH, w);
+   ObjectSetInteger(0, n, OBJPROP_RAY_RIGHT, false);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void SG_Txt(string n, datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
+{
+   ObjectCreate(0, n, OBJ_TEXT, 0, t, p);
+   ObjectSetString(0, n, OBJPROP_TEXT, s);
+   ObjectSetString(0, n, OBJPROP_FONT, "Arial Black");
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetInteger(0, n, OBJPROP_ANCHOR, a);
+   ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+   ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+}
+
+void SG_DrawTrades()
+{
+   ObjectsDeleteAll(0, SG_PFX + "o");
+   if(!SG_g_ok) return;
+   int from = MathMax(0, SG_g_nt - MathMax(1, SG_InpShowTrades));
+   for(int i = from; i < SG_g_nt; i++)
+   {
+      string id = SG_PFX + "o" + IntegerToString(i);
+      int s = SG_g_tr[i].side, e = SG_g_tr[i].eBar;
+      color c = (s > 0) ? SG_InpBuyClr : SG_InpSellClr;
+      double off = 0.4 * SG_g_tr[i].atrIn;
+      // arrow + word on the entry candle
+      SG_Txt(id + "a", SG_g_tr[i].tIn, s > 0 ? SG_g_h[e].low - off : SG_g_h[e].high + off, s > 0 ? SG_g_up + " BUY" : SG_g_dn + " SELL", c, 11,
+          s > 0 ? ANCHOR_UPPER : ANCHOR_LOWER);
+      if(!SG_g_tr[i].isOpen)
+      {
+         bool win = (SG_g_tr[i].resR > 0);
+         color rc = win ? SG_InpBuyClr : clrGray;
+         SG_Seg(id + "l", SG_g_tr[i].tIn, SG_g_tr[i].pIn, SG_g_tr[i].tOut, SG_g_tr[i].pOut, rc, STYLE_DOT, 1);
+         SG_Txt(id + "r", SG_g_tr[i].tOut, SG_g_tr[i].pOut, StringFormat(" EXIT %+.1fR", SG_g_tr[i].resR), rc, 8, ANCHOR_LEFT);
+         continue;
+      }
+      datetime t1 = SG_g_tr[i].tIn, t2 = SG_g_h[SG_g_nh - 1].time + 6 * 3600;
+      SG_Seg(id + "e", t1, SG_g_tr[i].pIn, t2, SG_g_tr[i].pIn, clrDodgerBlue, STYLE_SOLID, 2);
+      SG_Seg(id + "s", t1, SG_g_tr[i].stop, t2, SG_g_tr[i].stop, SG_InpSellClr, STYLE_SOLID, 2);
+      SG_Seg(id + "t", t1, SG_g_tr[i].tp1, t2, SG_g_tr[i].tp1, SG_InpBuyClr, STYLE_DASH, 1);
+      SG_Txt(id + "et", t2, SG_g_tr[i].pIn, " ENTRY " + SG_Px(SG_g_tr[i].pIn), clrDodgerBlue, 9, ANCHOR_LEFT);
+      SG_Txt(id + "st", t2, SG_g_tr[i].stop, " STOP LOSS " + SG_Px(SG_g_tr[i].stop), SG_InpSellClr, 9, ANCHOR_LEFT);
+      SG_Txt(id + "tt", t2, SG_g_tr[i].tp1, " TARGET 1 " + SG_Px(SG_g_tr[i].tp1) + (SG_g_tr[i].hitTP1 ? " (hit)" : ""), SG_InpBuyClr, 9, ANCHOR_LEFT);
+   }
+   // where the next signal would start
+   if(SG_g_state == 0 && SG_g_trigger > 0)
+   {
+      datetime a = SG_g_h[SG_g_nh - 1].time - 12 * 3600, b = SG_g_h[SG_g_nh - 1].time + 6 * 3600;
+      color c = (SG_g_dTrend > 0) ? SG_InpBuyClr : SG_InpSellClr;
+      SG_Seg(SG_PFX + "oN", a, SG_g_trigger, b, SG_g_trigger, c, STYLE_DASHDOT, 1);
+      SG_Txt(SG_PFX + "oNt", b, SG_g_trigger, (SG_g_dTrend > 0 ? " BUY if H1 closes above " : " SELL if H1 closes below ") + SG_Px(SG_g_trigger), c, 9, ANCHOR_LEFT);
+   }
+}
+
+void SG_Lbl(string n, int x, int y, string s, color c, int sz, string font)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetString(0, n, OBJPROP_FONT, font);
+   ObjectSetInteger(0, n, OBJPROP_FONTSIZE, sz);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, c);
+   ObjectSetString(0, n, OBJPROP_TEXT, s == "" ? " " : s);
+}
+
+void SG_Rect(string n, int x, int y, int w, int h, color bg, color brd)
+{
+   if(ObjectFind(0, n) < 0)
+   {
+      ObjectCreate(0, n, OBJ_RECTANGLE_LABEL, 0, 0, 0);
+      ObjectSetInteger(0, n, OBJPROP_CORNER, CORNER_LEFT_UPPER);
+      ObjectSetInteger(0, n, OBJPROP_BORDER_TYPE, BORDER_FLAT);
+      ObjectSetInteger(0, n, OBJPROP_SELECTABLE, false);
+      ObjectSetInteger(0, n, OBJPROP_HIDDEN, true);
+   }
+   ObjectSetInteger(0, n, OBJPROP_XDISTANCE, x);
+   ObjectSetInteger(0, n, OBJPROP_YDISTANCE, y);
+   ObjectSetInteger(0, n, OBJPROP_XSIZE, w);
+   ObjectSetInteger(0, n, OBJPROP_YSIZE, h);
+   ObjectSetInteger(0, n, OBJPROP_BGCOLOR, bg);
+   ObjectSetInteger(0, n, OBJPROP_COLOR, brd);
+}
+
+string SG_StateText()
+{
+   if(!SG_g_ok) return SG_g_msg;
+   if(SG_g_state == 2)  return "BUY NOW " + SG_g_up;
+   if(SG_g_state == -2) return "SELL NOW " + SG_g_dn;
+   if(SG_g_state == 1)  return "BUY RUNNING " + SG_g_up;
+   if(SG_g_state == -1) return "SELL RUNNING " + SG_g_dn;
+   return "WAIT";
+}
+
+color SG_StateColor()
+{
+   if(SG_g_state > 0) return SG_g_state == 2 ? C'0,140,90' : C'0,95,72';
+   if(SG_g_state < 0) return SG_g_state == -2 ? C'200,30,30' : C'130,45,45';
+   return C'85,85,95';
+}
+
+// one line for the suite's top bar
+string SG_ShortText()
+{
+   if(!SG_g_ok) return "SIGNAL: " + SG_g_msg;
+   if(SG_g_state != 0)
+   {
+      int k = SG_g_nt - 1;
+      return SG_StateText() + "   entry " + SG_Px(SG_g_tr[k].pIn) + "   stop loss " + SG_Px(SG_g_tr[k].stop) + StringFormat("   now %+.1fR", SG_g_tr[k].resR);
+   }
+   if(SG_g_dTrend == 0) return "WAIT   no clear D1 trend";
+   return "WAIT   " + (SG_g_dTrend > 0 ? "BUY if H1 closes above " : "SELL if H1 closes below ") + SG_Px(SG_g_trigger);
+}
+
+void SG_DrawPanel()
+{
+   int a = Hub_Active();
+   if(a >= 0 && a != 99) { ObjectsDeleteAll(0, SG_PFX + "P"); SG_g_rows = 0; return; }
+   string k[16], v[16];
+   color  c[16];
+   int n = 0;
+   color txt = C'215,220,230', dim = C'140,150,170';
+   if(!SG_g_ok) { k[n] = "Status"; v[n] = SG_g_msg; c[n] = dim; n++; }
+   else
+   {
+      if(SG_g_state != 0)
+      {
+         int q = SG_g_nt - 1;
+         k[n] = "What to do"; v[n] = MathAbs(SG_g_state) == 2 ? "new signal: enter in this H1 candle" : "already running: do not enter late"; c[n] = clrGold; n++;
+         k[n] = "Entry";      v[n] = SG_Px(SG_g_tr[q].pIn) + "  (" + TimeToString(SG_g_tr[q].tIn, TIME_DATE | TIME_MINUTES) + ")"; c[n] = clrDodgerBlue; n++;
+         k[n] = "Stop loss";  v[n] = SG_Px(SG_g_tr[q].stop) + "  (moves with price)"; c[n] = SG_InpSellClr; n++;
+         k[n] = "Target 1";   v[n] = SG_Px(SG_g_tr[q].tp1) + (SG_g_tr[q].hitTP1 ? "  hit" : ""); c[n] = SG_InpBuyClr; n++;
+         k[n] = "Result now"; v[n] = StringFormat("%+.2f R", SG_g_tr[q].resR); c[n] = SG_g_tr[q].resR >= 0 ? SG_InpBuyClr : SG_InpSellClr; n++;
+      }
+      else
+      {
+         k[n] = "What to do"; v[n] = "no trade now"; c[n] = clrGold; n++;
+         k[n] = "Next signal"; v[n] = (SG_g_dTrend == 0) ? "D1 trend is not clear" : (SG_g_dTrend > 0 ? "BUY if H1 closes above " : "SELL if H1 closes below ") + SG_Px(SG_g_trigger); c[n] = txt; n++;
+      }
+      k[n] = "D1 trend"; v[n] = SG_g_dTrend > 0 ? "UP: only BUY signals" : (SG_g_dTrend < 0 ? "DOWN: only SELL signals" : "FLAT: no signals"); c[n] = SG_g_dTrend > 0 ? SG_InpBuyClr : (SG_g_dTrend < 0 ? SG_InpSellClr : dim); n++;
+      if(SG_g_sN > 0)
+      {
+         k[n] = "Tested here"; v[n] = StringFormat("%d trades since %s", SG_g_sN, TimeToString(SG_g_h[0].time, TIME_DATE)); c[n] = txt; n++;
+         k[n] = " full trail"; v[n] = StringFormat("win %.0f%%  PF %.2f  avg %+.2fR", 100.0 * SG_g_sWin / SG_g_sN, SG_g_sPF, SG_g_sAvg); c[n] = SG_g_sPF > 1.1 ? SG_InpBuyClr : SG_InpSellClr; n++;
+         k[n] = " half at T1"; v[n] = StringFormat("win %.0f%%  PF %.2f  avg %+.2fR", 100.0 * SG_g_s2Win / SG_g_sN, SG_g_s2PF, SG_g_s2Avg); c[n] = SG_g_s2PF > 1.1 ? SG_InpBuyClr : SG_InpSellClr; n++;
+         k[n] = " last 12 months"; v[n] = StringFormat("%d trades  win %.0f%%  %+.1fR", SG_g_yN, SG_g_yN > 0 ? 100.0 * SG_g_yWin / SG_g_yN : 0.0, SG_g_ySum); c[n] = txt; n++;
+      }
+      if(!SG_IsGold()) { k[n] = "WARNING"; v[n] = "no edge found here, tested on GOLD only"; c[n] = clrOrange; n++; }
+   }
+   int rh = SG_InpSigFont + 9, W = SG_InpSigPanelW, hd = 34;
+   int x = MathMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10), y = SG_InpSigPanelY;
+   SG_Rect(SG_PFX + "P0", x, y, W, hd, SG_StateColor(), clrBlack);
+   SG_Rect(SG_PFX + "P1", x, y + hd, W, n * rh + 10, C'16,20,28', C'70,80,100');
+   SG_Lbl(SG_PFX + "PT", x + 10, y + 7, SG_StateText(), clrWhite, SG_g_ok ? 13 : 10, "Arial Black");
+   for(int i = 0; i < n; i++)
+   {
+      SG_Lbl(SG_PFX + "Pk" + IntegerToString(i), x + 8, y + hd + 5 + i * rh, k[i], dim, SG_InpSigFont, "Arial");
+      SG_Lbl(SG_PFX + "Pv" + IntegerToString(i), x + 100, y + hd + 5 + i * rh, v[i], c[i], SG_InpSigFont, "Arial Bold");
+   }
+   for(int i = n; i < SG_g_rows; i++) { ObjectDelete(0, SG_PFX + "Pk" + IntegerToString(i)); ObjectDelete(0, SG_PFX + "Pv" + IntegerToString(i)); }
+   SG_g_rows = n;
+}
+
+void SG_Refresh()
+{
+   SG_Compute();
+   SG_DrawTrades();
+   SG_DrawPanel();
+   if(SG_g_total > 0 && SG_g_total <= ArraySize(SG_g_buf)) SG_g_buf[SG_g_total - 1] = SG_g_state;
+}
+
+// cheap live update between H1 candles; true = the stop or target was touched, recompute
+bool SG_Live(double px)
+{
+   if(!SG_g_ok || SG_g_nh < 2 || SG_g_nt < 1 || !SG_g_tr[SG_g_nt - 1].isOpen) return false;
+   int k = SG_g_nt - 1, s = SG_g_tr[k].side;
+   double r = SG_InpStopATR * SG_g_tr[k].atrIn;
+   if(r > 0)
+   {
+      double cst = (double)SG_g_h[SG_g_tr[k].eBar].spread * _Point / r;
+      double w = (SG_InpHalfTP1 && SG_g_tr[k].hitTP1) ? 0.5 : 1.0;
+      SG_g_tr[k].resR = (1.0 - w) * 0.5 + w * s * (px - SG_g_tr[k].pIn) / r - cst;
+   }
+   if((s > 0 && px <= SG_g_tr[k].stop) || (s < 0 && px >= SG_g_tr[k].stop)) return true;
+   return !SG_g_tr[k].hitTP1 && ((s > 0 && px >= SG_g_tr[k].tp1) || (s < 0 && px <= SG_g_tr[k].tp1));
+}
+
+//==================================================================
+// HANDLERS
+//==================================================================
+int SG_OnInit()
+{
+   if(SG_InpStopATR <= 0) { Print("Stop distance must be above 0"); return(INIT_PARAMETERS_INCORRECT); }
+   SetIndexBuffer(SG_BUF0 + 0, SG_g_buf, INDICATOR_DATA);
+   PlotIndexSetDouble(SG_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
+   SG_g_up = ShortToString(0x25B2); SG_g_dn = ShortToString(0x25BC);
+   SG_g_lastH1 = 0; SG_g_alertInit = false; SG_g_ok = false;
+   IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Signal");
+   EventSetTimer(30);
+   return(INIT_SUCCEEDED);
+}
+
+void SG_OnDeinit(const int reason)
+{
+   EventKillTimer();
+   ObjectsDeleteAll(0, SG_PFX);
+   ChartRedraw();
+}
+
+void SG_OnTimer()
+{
+   if(SG_g_total < 2) return;
+   SG_Refresh();
+   ChartRedraw();
+}
+
+void SG_OnChartEvent(const int id, const long &lparam, const double &dparam, const string &sparam)
+{
+   if(id == CHARTEVENT_CHART_CHANGE && SG_g_total > 1) { SG_DrawPanel(); ChartRedraw(); }
+}
+
+int SG_OnCalculate(const int rates_total,
+                const int prev_calculated,
+                const datetime &time[],
+                const double &open[],
+                const double &high[],
+                const double &low[],
+                const double &close[],
+                const long &tick_volume[],
+                const long &volume[],
+                const int &spread[])
+{
+   if(rates_total < 2) return(0);
+   SG_g_total = rates_total;
+   if(prev_calculated <= 0) ArrayInitialize(SG_g_buf, EMPTY_VALUE);
+   else for(int i = prev_calculated; i < rates_total - 1; i++) SG_g_buf[i] = EMPTY_VALUE;
+   datetime h1 = iTime(_Symbol, PERIOD_H1, 0);
+   bool retry = (!SG_g_ok && TimeLocal() - SG_g_lastTry >= 2);
+   if(prev_calculated == 0 || retry || (SG_g_ok && h1 != SG_g_lastH1) || SG_Live(close[rates_total - 1]))
+   {
+      SG_g_lastTry = TimeLocal();
+      SG_Refresh();
+   }
+   else SG_DrawPanel();
+   SG_g_buf[rates_total - 1] = SG_g_state;
+   ChartRedraw();
+   return(rates_total);
+}
+//+------------------------------------------------------------------+
+
+
+//==================================================================
 // SUITE HUB
 //   * method menu (one button per method, shows that method's vote)
 //   * OVERALL signal = confluence of all methods
@@ -8866,8 +9407,10 @@ datetime g_hubLastBar = 0;
 string   g_hubUp = "", g_hubDn = "";
 double   HubBuf[];
 
-int  Hub_Active()       { return g_hubActive == 7 ? 6 : g_hubActive; }   // SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = AI LEARN
-bool Hub_Visible(int m) { return !g_hubSolo || m == Hub_Active(); }
+bool     g_hubSig = true;        // SIGNAL view: clean chart, only the main signal
+// 99 = SIGNAL view; SENTIMENT lives in the WHALE panel, 8 = BANKS, 9 = NEWS ... HUB_NM = AI LEARN
+int  Hub_Active()       { return g_hubSig ? 99 : (g_hubActive == 7 ? 6 : g_hubActive); }
+bool Hub_Visible(int m) { return !g_hubSig && (!g_hubSolo || m == Hub_Active()); }
 
 string Hub_Dir(int d) { return d > 0 ? "BULL" : (d < 0 ? "BEAR" : "FLAT"); }
 
@@ -9142,6 +9685,9 @@ void Hub_Compute()
    else if(o != 0 && a >= 0.5) g_hubGradeNow = "A";
    else if(o != 0)             g_hubGradeNow = "B";
    else                        g_hubGradeNow = "C";
+#ifdef HAS_SG
+   o = SG_g_ok ? SG_g_state : 0;      // the shown signal is the back-tested rule; the votes above are information
+#endif
    g_hubOverall = o;
 }
 
@@ -9338,7 +9884,7 @@ void AI_Run()
 void Hub_AIPanel()
 {
    string pf = HUB_PFX + "ai_";
-   if(g_hubActive != HUB_NM)
+   if(g_hubSig || g_hubActive != HUB_NM)
    {
       if(ObjectFind(0, pf + "bg") >= 0) ObjectsDeleteAll(0, pf);
       g_aiRows = 0;
@@ -9455,14 +10001,21 @@ void Hub_Draw()
       default: ot = "WAIT / NEUTRAL";         oc = C'85,85,95';   break;
    }
    string txt = StringFormat("OVERALL:  %s  grade %s  score %+.2f   buy %d | sell %d | %d methods", ot, g_hubGradeNow, g_hubScore, g_hubBuy, g_hubSell, g_hubN);
+   string tip = "";
+#ifdef HAS_SG
+   txt = SG_ShortText();
+   if(MathAbs(g_hubOverall) == 1) oc = SG_StateColor();
+   if(g_hubVeto && MathAbs(g_hubOverall) != 1) { txt = "CAREFUL: " + g_hubVetoWhy + "   |   " + txt; oc = C'150,110,0'; }
+   tip = StringFormat("Back-tested H1 rule (gold). Other methods, information only: buy %d, sell %d of %d.", g_hubBuy, g_hubSell, g_hubN);
+#else
    if(g_hubVeto) { txt = "WAIT - " + g_hubVetoWhy; oc = C'150,110,0'; }
-   if(g_aiOk) txt += StringFormat("   AI: %.0f%% up", 100 * g_aiP);
-#ifdef HAS_AI2
-   txt += AI2_Text();
+   tip = "Evidence-weighted vote of all methods. News blackout / risk stop force WAIT.";
 #endif
    Hub_Btn(HUB_PFX + "overall", x, y, 560, 24, txt, oc, clrWhite, clrBlack, 9,
-           "Evidence-weighted vote of all methods (proven methods count more). STRONG = score >= 0.5, BUY/SELL = 0.25. Grade A+ = strong + proven edge + AI agree. News blackout / risk stop force WAIT.");
-   Hub_Btn(HUB_PFX + "view", x + 566, y, 110, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
+           tip);
+   Hub_Btn(HUB_PFX + "sig", x + 566, y, 90, 24, "SIGNAL", g_hubSig ? C'0,110,85' : C'30,60,110', clrWhite, g_hubSig ? clrGold : clrBlack, 8,
+           "Clean chart: only BUY / SELL arrows, entry, stop loss, target. Click a method below to look at its drawings.");
+   Hub_Btn(HUB_PFX + "view", x + 660, y, 90, 24, g_hubSolo ? "VIEW: SOLO" : "VIEW: ALL", C'30,60,110', clrWhite, clrBlack, 8,
            "SOLO = only the selected method is drawn. ALL = every method's drawings together.");
    int cw = 72;
    for(int k = 0; k < HUB_NM; k++)
@@ -9470,7 +10023,7 @@ void Hub_Draw()
       int v = g_hubVote[k];
       string sym = (v == HUB_NA) ? "n/a" : (v > 0 ? g_hubUp : (v < 0 ? g_hubDn : "-"));
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (k == g_hubActive);
+      bool act = (!g_hubSig && k == g_hubActive);
       string t = (act ? "[ " : "") + g_hubName[k] + " " + sym + (act ? " ]" : "");
       Hub_Btn(HUB_PFX + "m" + IntegerToString(k), x + k * (cw + 2), y + 28, cw, 22, t, bg, clrWhite, act ? clrGold : C'20,20,25', 7,
               g_hubLearn[k] + "  EVIDENCE: " + g_hubGrade[k] + StringFormat(" (weight %.2g)", g_hubW[k]) + "  NOW: " + g_hubWhy[k]);
@@ -9480,7 +10033,7 @@ void Hub_Draw()
       int v = g_aiVote;
       string sym = (v == HUB_NA) ? "..." : StringFormat("%.0f%%", 100 * g_aiP);
       color bg = (v == HUB_NA) ? C'40,40,48' : (v > 0 ? C'0,105,85' : (v < 0 ? C'150,45,45' : C'70,70,80'));
-      bool act = (g_hubActive == HUB_NM);
+      bool act = (!g_hubSig && g_hubActive == HUB_NM);
       Hub_Btn(HUB_PFX + "m" + IntegerToString(HUB_NM), x + HUB_NM * (cw + 2), y + 28, cw + 10, 22, (act ? "[ AI " : "AI ") + sym + (act ? " ]" : ""), bg, clrWhite,
               act ? clrGold : C'20,20,25', 7,
               "AI LEARNING: learns from this chart's history which methods actually worked (logistic regression, tested on unseen bars). Click for details.");
@@ -9493,6 +10046,7 @@ void Hub_Save()
    string p = HUB_PFX + IntegerToString(ChartID()) + "_";
    GlobalVariableSet(p + "act", g_hubActive);
    GlobalVariableSet(p + "solo", g_hubSolo ? 1.0 : 0.0);
+   GlobalVariableSet(p + "sig", g_hubSig ? 1.0 : 0.0);
 }
 
 void Hub_Load()
@@ -9500,12 +10054,15 @@ void Hub_Load()
    string p = HUB_PFX + IntegerToString(ChartID()) + "_";
    g_hubActive = GlobalVariableCheck(p + "act") ? (int)GlobalVariableGet(p + "act") : 0;
    if(g_hubActive < 0 || g_hubActive > HUB_NM) g_hubActive = 0;
+   g_hubSig = GlobalVariableCheck(p + "sig") ? (GlobalVariableGet(p + "sig") > 0.5) : true;
    g_hubSolo = GlobalVariableCheck(p + "solo") ? (GlobalVariableGet(p + "solo") > 0.5) : InpHubSolo;
 }
 
 // redraw every engine after the selected method or the view changed
 void Hub_RedrawEngines()
 {
+   // ICT model arrows only in the ICT view, so they are not mistaken for the main signal
+   for(int q = 0; q < 2; q++) PlotIndexSetInteger(SMC_BUF0 + q, PLOT_DRAW_TYPE, Hub_Visible(1) ? DRAW_ARROW : DRAW_NONE);
    if(SMC_g_total > 10)
    {
       SMC_DrawAll();
@@ -9539,15 +10096,19 @@ void Hub_RedrawEngines()
 #ifdef HAS_PV
    if(PV_g_total > 2) { PV_DrawAll(); PV_DrawButtons(); PV_DrawPanel(PV_g_c[PV_g_total - 1]); }
 #endif
+#ifdef HAS_SG
+   if(SG_g_total > 1) { SG_DrawTrades(); SG_DrawPanel(); }
+#endif
 }
 
 void Hub_Click(string name)
 {
-   if(name == HUB_PFX + "view") g_hubSolo = !g_hubSolo;
+   if(name == HUB_PFX + "sig") g_hubSig = !g_hubSig;
+   else if(name == HUB_PFX + "view") { g_hubSolo = !g_hubSolo; g_hubSig = false; }
    else if(StringFind(name, HUB_PFX + "m") == 0)
    {
       int k = (int)StringToInteger(StringSubstr(name, StringLen(HUB_PFX) + 1));
-      if(k >= 0 && k <= HUB_NM) g_hubActive = k;      // HUB_NM = AI LEARN
+      if(k >= 0 && k <= HUB_NM) { g_hubActive = k; g_hubSig = false; }      // HUB_NM = AI LEARN
    }
    Hub_Save();
    Hub_RedrawEngines();
@@ -9584,6 +10145,11 @@ int OnInit()
    r = PV_OnInit();
    if(r != INIT_SUCCEEDED) return(r);
 #endif
+#ifdef HAS_SG
+   r = SG_OnInit();
+   if(r != INIT_SUCCEEDED) return(r);
+#endif
+   for(int q = 0; q < 2; q++) PlotIndexSetInteger(SMC_BUF0 + q, PLOT_DRAW_TYPE, Hub_Visible(1) ? DRAW_ARROW : DRAW_NONE);
    SetIndexBuffer(HUB_BUF, HubBuf, INDICATOR_DATA);
    PlotIndexSetDouble(HUB_BUF, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    IndicatorSetString(INDICATOR_SHORTNAME, "SmartMoney Suite");
@@ -9608,6 +10174,9 @@ void OnDeinit(const int reason)
 #ifdef HAS_PV
    PV_OnDeinit(reason);
 #endif
+#ifdef HAS_SG
+   SG_OnDeinit(reason);
+#endif
    EventKillTimer();
    ObjectsDeleteAll(0, HUB_PFX);
    ChartRedraw();
@@ -9626,6 +10195,9 @@ void OnTimer()
 #endif
 #ifdef HAS_PV
    PV_OnTimer();
+#endif
+#ifdef HAS_SG
+   SG_OnTimer();
 #endif
    Hub_Compute();
    Hub_Draw();
@@ -9657,6 +10229,9 @@ void OnChartEvent(const int id, const long &lparam, const double &dparam, const 
 #ifdef HAS_PV
    PV_OnChartEvent(id, lparam, dparam, sparam);
 #endif
+#ifdef HAS_SG
+   SG_OnChartEvent(id, lparam, dparam, sparam);
+#endif
    if(id == CHARTEVENT_CHART_CHANGE || id == CHARTEVENT_OBJECT_CLICK) Hub_Draw();
 }
 
@@ -9684,23 +10259,30 @@ int OnCalculate(const int rates_total,
 #ifdef HAS_PV
    PV_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
 #endif
+#ifdef HAS_SG
+   SG_OnCalculate(rates_total, prev_calculated, time, open, high, low, close, tick_volume, volume, spread);
+#endif
    if(prev_calculated <= 0) ArrayInitialize(HubBuf, EMPTY_VALUE);
    else for(int i = prev_calculated; i < rates_total - 1; i++) HubBuf[i] = EMPTY_VALUE;   // new bars start empty
    Hub_Compute();
    if(time[rates_total - 1] != g_hubLastBar)
    {
+#ifndef HAS_SG
       bool first = (g_hubLastBar == 0);
+#endif
       g_hubLastBar = time[rates_total - 1];
       AI_Run();
 #ifdef HAS_AI2
       AI2_Run();
 #endif
+#ifndef HAS_SG
       if(!first && InpHubAlerts && g_hubPrev != 99 && g_hubOverall != g_hubPrev && g_hubOverall != 0)
       {
          string s = (g_hubOverall == 2) ? "STRONG BUY" : (g_hubOverall == 1 ? "BUY" : (g_hubOverall == -1 ? "SELL" : "STRONG SELL"));
          Alert(_Symbol + " " + SMC_TFName((ENUM_TIMEFRAMES)_Period) + " SmartMoney Suite: OVERALL " + s +
                StringFormat("  (buy %d / sell %d of %d methods)", g_hubBuy, g_hubSell, g_hubN));
       }
+#endif
       g_hubPrev = g_hubOverall;
    }
    HubBuf[rates_total - 1] = g_hubOverall;

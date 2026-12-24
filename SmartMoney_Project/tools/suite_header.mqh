@@ -13,7 +13,8 @@
 //|   on the right. SOLO view draws only the selected method.        |
 //+------------------------------------------------------------------+
 #property copyright   "vzclad"
-#property version     "1.00"
+#property version     "2.00"
+#property description "MAIN SIGNAL: back-tested H1 rule for gold with BUY/SELL arrows, entry, stop, target"
 #property description "SmartMoney Suite: SMC, ICT, AMD, Patterns, Order Flow, Pending/Hidden Orders, Whale, Sentiment, Banks, AI learning + overall confluence signal"
 #property indicator_chart_window
 #property indicator_buffers 20
@@ -83,7 +84,7 @@
 #property indicator_label18 "CVD (estimated)"
 #property indicator_type18  DRAW_NONE
 // Hub (18)
-#property indicator_label19 "OVERALL signal (+2 strong buy .. -2 strong sell)"
+#property indicator_label19 "MAIN signal (+2 new buy, +1 buy running, -1 / -2 sell)"
 #property indicator_type19  DRAW_NONE
 // Banks engine (19)
 #property indicator_label20 "BANKS vote"

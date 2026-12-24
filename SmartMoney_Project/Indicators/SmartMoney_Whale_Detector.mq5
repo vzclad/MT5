@@ -282,6 +282,7 @@ void Txt(datetime t, double p, string s, color c, int sz, ENUM_ANCHOR_POINT a)
 
 void Notify(string m)
 {
+   if(!Hub_Visible(6)) return;   // suite: silent while hidden
    if(InpAlertPopup) Alert(m);
    if(InpAlertPush)  SendNotification(m);
 }
