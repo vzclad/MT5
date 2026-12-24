@@ -2620,6 +2620,7 @@ void DoAlerts()
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, PFX);                 // old panel pieces saved inside a template or profile
    if(InpSwingLen < 2 || InpInternalLen < 1 || InpInternalLen >= InpSwingLen)
    {
       Print("SMC Pro: internal length must be >= 1 and smaller than swing length");

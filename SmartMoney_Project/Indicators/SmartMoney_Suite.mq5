@@ -2733,6 +2733,7 @@ void SMC_DoAlerts()
 //==================================================================
 int SMC_OnInit()
 {
+   ObjectsDeleteAll(0, SMC_PFX);                 // old panel pieces saved inside a template or profile
    if(SMC_InpSwingLen < 2 || SMC_InpInternalLen < 1 || SMC_InpInternalLen >= SMC_InpSwingLen)
    {
       Print("SMC Pro: internal length must be >= 1 and smaller than swing length");
@@ -4187,6 +4188,7 @@ void OF_DrawPanel(double px)
 //==================================================================
 int OF_OnInit()
 {
+   ObjectsDeleteAll(0, OF_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(OF_BUF0 + 0, OF_BufBuyWall,  INDICATOR_DATA);
    SetIndexBuffer(OF_BUF0 + 1, OF_BufSellWall, INDICATOR_DATA);
    SetIndexBuffer(OF_BUF0 + 2, OF_BufImb,      INDICATOR_DATA);
@@ -5449,6 +5451,7 @@ void WH_DrawPanel(double px)
 //==================================================================
 int WH_OnInit()
 {
+   ObjectsDeleteAll(0, WH_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(WH_BUF0 + 0, WH_BufBull, INDICATOR_DATA);
    SetIndexBuffer(WH_BUF0 + 1, WH_BufBear, INDICATOR_DATA);
    SetIndexBuffer(WH_BUF0 + 2, WH_BufVW,   INDICATOR_DATA);
@@ -6485,6 +6488,7 @@ string BK_Arrow(int d) { return d > 0 ? BK_SYM_UP : (d < 0 ? BK_SYM_DN : "-"); }
 //==================================================================
 int BK_OnInit()
 {
+   ObjectsDeleteAll(0, BK_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(BK_BUF0 + 0, BK_BkBuf, INDICATOR_DATA);
    PlotIndexSetDouble(BK_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    BK_SYM_UP = ShortToString(0x25B2); BK_SYM_DN = ShortToString(0x25BC); BK_SYM_DOT = ShortToString(0x25CF);
@@ -7312,6 +7316,7 @@ void NW_DrawPanel(double px)
 //==================================================================
 int NW_OnInit()
 {
+   ObjectsDeleteAll(0, NW_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(NW_BUF0 + 0, NW_g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(NW_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    NW_g_symUp = ShortToString(0x25B2); NW_g_symDn = ShortToString(0x25BC);
@@ -7988,6 +7993,7 @@ void RK_DrawPanel(double px)
 //==================================================================
 int RK_OnInit()
 {
+   ObjectsDeleteAll(0, RK_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(RK_BUF0 + 0, RK_g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(RK_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    RK_LoadStates();
@@ -8757,6 +8763,7 @@ void PV_DrawPanel(double px)
 //==================================================================
 int PV_OnInit()
 {
+   ObjectsDeleteAll(0, PV_PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(PV_BUF0 + 0, PV_g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(PV_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    PV_g_arUp = ShortToString(0x25B2); PV_g_arDn = ShortToString(0x25BC);
@@ -9266,6 +9273,7 @@ void SG_DrawPanel()
    }
    int rh = SG_InpSigFont + 9, W = SG_InpSigPanelW, hd = 34;
    int x = MathMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10), y = SG_InpSigPanelY;
+   if(SG_g_rows == 0) ObjectsDeleteAll(0, SG_PFX + "P");      // first draw: boxes must be created before the text
    SG_Rect(SG_PFX + "P0", x, y, W, hd, SG_StateColor(), clrBlack);
    SG_Rect(SG_PFX + "P1", x, y + hd, W, n * rh + 10, C'16,20,28', C'70,80,100');
    SG_Lbl(SG_PFX + "PT", x + 10, y + 7, SG_StateText(), clrWhite, SG_g_ok ? 13 : 10, "Arial Black");
@@ -9307,6 +9315,7 @@ bool SG_Live(double px)
 //==================================================================
 int SG_OnInit()
 {
+   ObjectsDeleteAll(0, SG_PFX);                 // old panel pieces saved inside a template or profile
    if(SG_InpStopATR <= 0) { Print("Stop distance must be above 0"); return(INIT_PARAMETERS_INCORRECT); }
    SetIndexBuffer(SG_BUF0 + 0, SG_g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(SG_BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
@@ -10121,6 +10130,7 @@ void Hub_Click(string name)
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, HUB_PFX);             // old buttons saved inside a template or profile
    g_hubUp = ShortToString(0x25B2);
    g_hubDn = ShortToString(0x25BC);
    for(int k = 0; k < HUB_NM; k++) { g_hubVote[k] = HUB_NA; g_hubWhy[k] = "loading"; }

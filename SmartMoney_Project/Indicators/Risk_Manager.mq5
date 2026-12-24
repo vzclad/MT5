@@ -607,6 +607,7 @@ void DrawPanel(double px)
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(BUF0 + 0, g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    LoadStates();

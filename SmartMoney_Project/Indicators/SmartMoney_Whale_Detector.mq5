@@ -1183,6 +1183,7 @@ void DrawPanel(double px)
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(BUF0 + 0, BufBull, INDICATOR_DATA);
    SetIndexBuffer(BUF0 + 1, BufBear, INDICATOR_DATA);
    SetIndexBuffer(BUF0 + 2, BufVW,   INDICATOR_DATA);

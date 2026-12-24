@@ -25,10 +25,16 @@ BACKTEST: tools/backtest/ (fetch.py HistData se data, smoke.py, search.py, robus
 Gold H1: 2010-18 PF 1.25, 2019-22 PF 1.41, forward 2023-26 PF 1.71 (win 45%, +0.24R, 162 trades). Forex/silver par edge nahi.
 Purana OVERALL signal PF 0.85 tha. 2023-26 holdout istemal ho chuka: naye rule ka asli test sirf aage ka data hai.
 
-STATUS: Push ho chuka. MetaEditor mein ABHI COMPILE NAHI HUA; MT5 Strategy Tester / demo test bhi baqi.
+MT5 STRATEGY TESTER (Exness demo, XAUUSD H1, 100k, risk 0.5%, sirf spread; tafseel docs/backtest/MT5_TESTER.md):
+2020-22 116 trades PF 1.36 +7.3%; 2023-26 167 trades win 45% PF 1.81 +23.0% DD 4.2%; half TP1 PF 1.65 +16.6%.
+Kharab saal: 2022 PF 0.85, 2023 PF 0.94. Zaroori: chhutti wale hafte mein tester ghalat session lagata hai, is liye pehle
+Scripts/SmartMoney_Make_Test_Symbol.mq5 se XAUUSD_SMTEST banao aur us par test karo.
+
+STATUS: Push ho chuka. MetaEditor mein Signal, Suite, Tester EA aur Scripts compile: 0 errors, 0 warnings. Demo chart par
+indicators lag chuke. Tester EA se demo par live trades ABHI NAHI chalaye.
 
 RULES: OANDA token / Myfxbook password kabhi file/commit mein nahi. Har change ke baad build_suite.py chala kar
 suite regenerate karo aur commit + push karo. Koi munafe ki guarantee ka daawa nahi.
 
-AGLA KAAM: Main compile errors / screenshots bhejunga, unhe theek karo. Uske baad: [yahan apna naya kaam likhein]
+AGLA KAAM: [yahan apna naya kaam likhein]
 ```

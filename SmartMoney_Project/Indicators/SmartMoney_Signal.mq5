@@ -441,6 +441,7 @@ void DrawPanel()
    }
    int rh = InpSigFont + 9, W = InpSigPanelW, hd = 34;
    int x = MathMax(0, (int)ChartGetInteger(0, CHART_WIDTH_IN_PIXELS) - W - 10), y = InpSigPanelY;
+   if(g_rows == 0) ObjectsDeleteAll(0, PFX + "P");      // first draw: boxes must be created before the text
    Rect(PFX + "P0", x, y, W, hd, StateColor(), clrBlack);
    Rect(PFX + "P1", x, y + hd, W, n * rh + 10, C'16,20,28', C'70,80,100');
    Lbl(PFX + "PT", x + 10, y + 7, StateText(), clrWhite, g_ok ? 13 : 10, "Arial Black");
@@ -482,6 +483,7 @@ bool Live(double px)
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, PFX);                 // old panel pieces saved inside a template or profile
    if(InpStopATR <= 0) { Print("Stop distance must be above 0"); return(INIT_PARAMETERS_INCORRECT); }
    SetIndexBuffer(BUF0 + 0, g_buf, INDICATOR_DATA);
    PlotIndexSetDouble(BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);

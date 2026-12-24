@@ -753,6 +753,7 @@ void Hub_Click(string name)
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, HUB_PFX);             // old buttons saved inside a template or profile
    g_hubUp = ShortToString(0x25B2);
    g_hubDn = ShortToString(0x25BC);
    for(int k = 0; k < HUB_NM; k++) { g_hubVote[k] = HUB_NA; g_hubWhy[k] = "loading"; }

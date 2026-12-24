@@ -918,6 +918,7 @@ string Arrow(int d) { return d > 0 ? SYM_UP : (d < 0 ? SYM_DN : "-"); }
 //==================================================================
 int OnInit()
 {
+   ObjectsDeleteAll(0, PFX);                 // old panel pieces saved inside a template or profile
    SetIndexBuffer(BUF0 + 0, BkBuf, INDICATOR_DATA);
    PlotIndexSetDouble(BUF0 + 0, PLOT_EMPTY_VALUE, EMPTY_VALUE);
    SYM_UP = ShortToString(0x25B2); SYM_DN = ShortToString(0x25BC); SYM_DOT = ShortToString(0x25CF);
