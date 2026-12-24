@@ -1,32 +1,65 @@
 //+------------------------------------------------------------------+
 //|                                       SmartMoney_Open_Charts.mq5 |
-//|   Puts SmartMoney_Signal on this chart and SmartMoney_Suite on a |
-//|   second chart, then saves a picture of both in MQL5\Files.      |
-//|   It never trades.                                               |
+//|   Opens one chart with SmartMoney_Signal and one with            |
+//|   SmartMoney_Suite (or finds them if already open), sets a       |
+//|   readable zoom and saves pictures in MQL5\Files. Never trades.  |
+//|   Each indicator goes through a template: attached from another  |
+//|   chart it would draw its panel on the wrong chart.              |
 //+------------------------------------------------------------------+
 #property copyright "vzclad"
-#property version   "1.00"
+#property version   "1.10"
 
-bool Put(long id, string name)
+long Find(string shortName)
 {
-   ResetLastError();
-   int h = iCustom(ChartSymbol(id), ChartPeriod(id), "SmartMoney\\" + name);
-   bool ok = (h != INVALID_HANDLE) && ChartIndicatorAdd(id, 0, h);
-   Print("SMCHART: ", name, ok ? " added" : " FAILED ", ok ? "" : (string)GetLastError());
-   return ok;
+   for(long id = ChartFirst(); id >= 0; id = ChartNext(id))
+   {
+      if(id == ChartID() || ChartSymbol(id) != _Symbol) continue;
+      for(int i = 0; i < ChartIndicatorsTotal(id, 0); i++) if(ChartIndicatorName(id, 0, i) == shortName) return id;
+   }
+   return -1;
+}
+
+long Get(string file, string shortName)
+{
+   long id = Find(shortName);
+   if(id >= 0) { Print("SMOPEN: ", shortName, " found on an open chart"); return id; }
+   int h = iCustom(_Symbol, _Period, "SmartMoney\\" + file);
+   if(h == INVALID_HANDLE || !ChartIndicatorAdd(0, 0, h)) { Print("SMOPEN: ", file, " FAILED ", GetLastError()); return -1; }
+   Sleep(3000);
+   ChartSaveTemplate(0, file);
+   ChartIndicatorDelete(0, 0, shortName);
+   IndicatorRelease(h);
+   Sleep(1000);
+   id = ChartOpen(_Symbol, _Period);
+   if(id <= 0 || !ChartApplyTemplate(id, file + ".tpl")) { Print("SMOPEN: ", file, " template FAILED ", GetLastError()); return -1; }
+   Print("SMOPEN: ", shortName, " opened on a new chart");
+   return id;
+}
+
+void Style(long id)
+{
+   if(id < 0) return;
+   ChartSetInteger(id, CHART_SHOW_GRID, false);
+   ChartSetInteger(id, CHART_SCALE, 2);
+   ChartSetInteger(id, CHART_SHIFT, true);
+   ChartSetInteger(id, CHART_AUTOSCROLL, true);
+   ChartNavigate(id, CHART_END);
+   ChartRedraw(id);
 }
 
 void OnStart()
 {
-   long a = ChartID(), b = ChartOpen(_Symbol, _Period);
-   Put(a, "SmartMoney_Signal");
-   if(b > 0) Put(b, "SmartMoney_Suite");
+   Sleep(5000);
+   long a = Get("SmartMoney_Signal", "SmartMoney Signal");
+   long b = Get("SmartMoney_Suite", "SmartMoney Suite");
+   Sleep(2000);
+   Style(a); Style(b);
    Sleep(20000);
-   ChartRedraw(a);
-   if(b > 0) ChartRedraw(b);
-   Sleep(1000);
-   Print("SMCHART: signal picture ", ChartScreenShot(a, "SM_signal.png", 1600, 900));
-   if(b > 0) Print("SMCHART: suite picture ", ChartScreenShot(b, "SM_suite.png", 1600, 900));
-   for(int i = 0; i < ChartIndicatorsTotal(a, 0); i++) Print("SMCHART: chart 1 has ", ChartIndicatorName(a, 0, i));
-   if(b > 0) for(int i = 0; i < ChartIndicatorsTotal(b, 0); i++) Print("SMCHART: chart 2 has ", ChartIndicatorName(b, 0, i));
+   if(a >= 0) Print("SMOPEN: signal picture ", ChartScreenShot(a, "SM_signal.png", 1600, 900));
+   if(b >= 0) Print("SMOPEN: suite picture ", ChartScreenShot(b, "SM_suite.png", 1600, 900));
+   for(long id = ChartFirst(); id >= 0; id = ChartNext(id))
+      Print("SMOPEN: open chart ", ChartSymbol(id), " ", EnumToString(ChartPeriod(id)), " indicators ", ChartIndicatorsTotal(id, 0),
+            " EA '", ChartGetString(id, CHART_EXPERT_NAME), "'", id == ChartID() ? "  (this script's chart, closing)" : "");
+   Print("SMOPEN: END");
+   if(a >= 0 && b >= 0) ChartClose(0);
 }
