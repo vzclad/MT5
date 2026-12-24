@@ -5,7 +5,7 @@
 //|   It refuses to run on a real-money account.                     |
 //+------------------------------------------------------------------+
 #property copyright "vzclad"
-#property version   "1.10"
+#property version   "1.20"
 #property description "Back / forward test of the SmartMoney signal. Strategy Tester or DEMO account only."
 #include <Trade\Trade.mqh>
 
@@ -147,7 +147,7 @@ int OnInit()
       Alert("SmartMoney_Signal_Tester works only in the Strategy Tester or on a DEMO account.");
       return(INIT_FAILED);
    }
-   if(InpStopATR <= 0 || InpRiskPct <= 0 || InpRiskPct > 5) { Print("Check inputs: stop > 0, risk 0-5 %"); return(INIT_PARAMETERS_INCORRECT); }
+   if(InpStopATR <= 0 || InpRiskPct <= 0 || InpRiskPct > 30) { Print("Check inputs: stop > 0, risk 0-30 %"); return(INIT_PARAMETERS_INCORRECT); }
    g_trade.SetExpertMagicNumber(InpMagic);
    g_trade.SetTypeFillingBySymbol(_Symbol);
    if(!MQLInfoInteger(MQL_TESTER))
@@ -167,9 +167,18 @@ int OnInit()
          at = (i == 1) ? t : (at * 13.0 + t) / 14.0;
       }
       PrintFormat("SMEA: H1 bars %d  stop distance now %.2f  lots now %.2f (0 = account too small for this risk)  own position %d", c, InpStopATR * at, Lots(InpStopATR * at), (int)MyPosition());
+      EventSetTimer(5);
    }
    return(INIT_SUCCEEDED);
 }
+
+void OnTimer()                                           // once: template for Scripts/SmartMoney_Attach_EA
+{
+   EventKillTimer();
+   Print("SMEA: template saved ", ChartSaveTemplate(0, "SmartMoney_EA"));
+}
+
+void OnDeinit(const int reason) { EventKillTimer(); }
 
 bool MyPosition()
 {
