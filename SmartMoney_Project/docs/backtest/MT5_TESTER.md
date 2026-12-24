@@ -49,3 +49,5 @@ Oct +345, Nov +3 074, Dec +14. January and one November trade (about +3 000) mad
 ## Demo account
 The EA was attached to XAUUSD H1 on the Exness demo on 25 Dec 2026 with 0.5 % risk. Equity was 3 140 USD and the stop distance 47 USD, so
 the smallest lot (0.01) risks about 1.5 %: at 0.5 % the EA skips every signal until the risk input or the balance is higher.
+
+Later the same day the user chose 2 % for this demo account (0.01 lot, about 1.5 % real risk per trade now). Drawdown can be about 3 times the 0.5 % tests.
